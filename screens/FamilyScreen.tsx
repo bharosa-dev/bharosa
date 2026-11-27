@@ -6,61 +6,51 @@ import {
   TextInput,
   Pressable,
   Alert,
-  ActivityIndicator,
   FlatList,
+  ActivityIndicator,
+  ScrollView,
 } from 'react-native';
-import { supabase } from '../lib/supabase';
 import {
   getMyFamily,
   createFamily,
-  addFamilyMemberByEmail,
-  listFamilyMembers,
+  addFamilyPerson,
+  listFamilyPeople,
   Family,
-  FamilyMember,
+  FamilyPerson,
 } from '../lib/family';
 
-type MemberRow = FamilyMember & {
-  full_name: string | null;
-  email: string | null;
-};
+const RELATIONS = [
+  'Spouse',
+  'Father',
+  'Mother',
+  'Son',
+  'Daughter',
+  'Sibling',
+  'Other',
+];
 
-type Props = { onBack: () => void };
-
-export default function FamilyScreen({ onBack }: Props) {
+export default function FamilyScreen() {
   const [family, setFamily] = useState<Family | null>(null);
-  const [members, setMembers] = useState<MemberRow[]>([]);
+  const [people, setPeople] = useState<FamilyPerson[]>([]);
   const [loading, setLoading] = useState(true);
-  const [familyName, setFamilyName] = useState('My Family');
-  const [inviteEmail, setInviteEmail] = useState('');
   const [busy, setBusy] = useState(false);
+  const [familyName, setFamilyName] = useState('My Family');
+  const [form, setForm] = useState({
+    full_name: '',
+    phone: '',
+    email: '',
+    age: '',
+    dob: '',
+    gender: 'unspecified',
+    relation: 'Other',
+  });
 
   const load = async () => {
     setLoading(true);
     const f = await getMyFamily();
     setFamily(f);
-    if (f) {
-      const m = await listFamilyMembers(f.id);
-      const ids = m.map((x) => x.user_id);
-      let profiles: { id: string; full_name: string | null; email: string | null }[] =
-        [];
-      if (ids.length) {
-        const { data } = await supabase
-          .from('profiles')
-          .select('id, full_name, email')
-          .in('id', ids);
-        profiles = data ?? [];
-      }
-      setMembers(
-        m.map((row) => {
-          const p = profiles.find((x) => x.id === row.user_id);
-          return {
-            ...row,
-            full_name: p?.full_name ?? null,
-            email: p?.email ?? null,
-          };
-        })
-      );
-    } else setMembers([]);
+    if (f) setPeople(await listFamilyPeople(f.id));
+    else setPeople([]);
     setLoading(false);
   };
 
@@ -69,41 +59,63 @@ export default function FamilyScreen({ onBack }: Props) {
   }, []);
 
   const onCreate = async () => {
-    if (!familyName.trim()) return;
     setBusy(true);
-    const r = await createFamily(familyName.trim());
+    const r = await createFamily(familyName.trim() || 'My Family');
     setBusy(false);
     if (!r.ok) Alert.alert('Error', r.message);
-    else await load();
+    else load();
   };
 
-  const onInvite = async () => {
+  const onAddPerson = async () => {
     if (!family) return;
+    if (!form.full_name.trim()) {
+      Alert.alert('Name required');
+      return;
+    }
     setBusy(true);
-    const r = await addFamilyMemberByEmail(family.id, inviteEmail);
+    const r = await addFamilyPerson({
+      family_id: family.id,
+      full_name: form.full_name,
+      phone: form.phone,
+      email: form.email,
+      age: form.age ? parseInt(form.age, 10) : undefined,
+      dob: form.dob || undefined,
+      gender: form.gender,
+      relation: form.relation,
+    });
     setBusy(false);
-    if (!r.ok) Alert.alert('Invite failed', r.message);
+    if (!r.ok) Alert.alert('Error', r.message);
     else {
-      setInviteEmail('');
-      await load();
+      setForm({
+        full_name: '',
+        phone: '',
+        email: '',
+        age: '',
+        dob: '',
+        gender: 'unspecified',
+        relation: 'Other',
+      });
+      load();
+      Alert.alert(
+        'Saved',
+        form.email
+          ? 'If they already have Bharosa, they are linked. Otherwise saved as contact for sharing.'
+          : 'Saved as family contact (no account required).'
+      );
     }
   };
 
   if (loading) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator size="large" color="#AD8438" />
+        <ActivityIndicator color="#AD8438" size="large" />
       </View>
     );
   }
 
   return (
-    <View style={styles.container}>
-      <Pressable onPress={onBack}>
-        <Text style={styles.back}>← Home</Text>
-      </Pressable>
+    <ScrollView style={styles.container} contentContainerStyle={styles.pad}>
       <Text style={styles.title}>Family</Text>
-
       {!family ? (
         <View style={styles.card}>
           <Text style={styles.label}>Create family</Text>
@@ -114,118 +126,178 @@ export default function FamilyScreen({ onBack }: Props) {
             placeholder="Family name"
             placeholderTextColor="#8A8A8A"
           />
-          <Pressable
-            style={[styles.primary, busy && { opacity: 0.6 }]}
-            onPress={onCreate}
-            disabled={busy}
-          >
+          <Pressable style={styles.primary} onPress={onCreate} disabled={busy}>
             <Text style={styles.primaryText}>Create</Text>
           </Pressable>
         </View>
       ) : (
         <>
+          <Text style={styles.sub}>{family.name}</Text>
           <View style={styles.card}>
-            <Text style={styles.label}>{family.name}</Text>
-            <Text style={styles.help}>
-              Other person must sign up in Bharosa first, then add their email.
-            </Text>
+            <Text style={styles.label}>Add person (account optional)</Text>
             <TextInput
               style={styles.input}
-              value={inviteEmail}
-              onChangeText={setInviteEmail}
-              autoCapitalize="none"
-              keyboardType="email-address"
-              placeholder="member@email.com"
+              placeholder="Full name *"
               placeholderTextColor="#8A8A8A"
+              value={form.full_name}
+              onChangeText={(v) => setForm({ ...form, full_name: v })}
             />
+            <TextInput
+              style={styles.input}
+              placeholder="Mobile"
+              placeholderTextColor="#8A8A8A"
+              keyboardType="phone-pad"
+              value={form.phone}
+              onChangeText={(v) => setForm({ ...form, phone: v })}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Email (links if they join Bharosa)"
+              placeholderTextColor="#8A8A8A"
+              autoCapitalize="none"
+              value={form.email}
+              onChangeText={(v) => setForm({ ...form, email: v })}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Age"
+              placeholderTextColor="#8A8A8A"
+              keyboardType="number-pad"
+              value={form.age}
+              onChangeText={(v) => setForm({ ...form, age: v })}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="DOB YYYY-MM-DD"
+              placeholderTextColor="#8A8A8A"
+              value={form.dob}
+              onChangeText={(v) => setForm({ ...form, dob: v })}
+            />
+            <View style={styles.row}>
+              {['male', 'female', 'other'].map((g) => (
+                <Pressable
+                  key={g}
+                  style={[styles.chip, form.gender === g && styles.chipOn]}
+                  onPress={() => setForm({ ...form, gender: g })}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      form.gender === g && styles.chipTextOn,
+                    ]}
+                  >
+                    {g}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <View style={styles.row}>
+              {RELATIONS.map((r) => (
+                <Pressable
+                  key={r}
+                  style={[styles.chip, form.relation === r && styles.chipOn]}
+                  onPress={() => setForm({ ...form, relation: r })}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      form.relation === r && styles.chipTextOn,
+                    ]}
+                  >
+                    {r}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
             <Pressable
               style={[styles.primary, busy && { opacity: 0.6 }]}
-              onPress={onInvite}
+              onPress={onAddPerson}
               disabled={busy}
             >
-              <Text style={styles.primaryText}>Add member</Text>
+              <Text style={styles.primaryText}>Save family member</Text>
             </Pressable>
           </View>
           <FlatList
-            data={members}
-            keyExtractor={(m) => m.id}
+            data={people}
+            scrollEnabled={false}
+            keyExtractor={(p) => p.id}
             renderItem={({ item }) => (
-              <View style={styles.row}>
-                <Text style={styles.rowTitle}>
-                  {item.full_name || item.email || 'Member'}
+              <View style={styles.person}>
+                <Text style={styles.personName}>{item.full_name}</Text>
+                <Text style={styles.muted}>
+                  {item.relation || '—'}
+                  {item.phone ? ` · ${item.phone}` : ''}
+                  {item.email ? ` · ${item.email}` : ''}
                 </Text>
-                <Text style={styles.rowMeta}>
-                  {item.email || ''} · {item.role}
+                <Text style={styles.muted}>
+                  {item.user_id
+                    ? 'Has Bharosa account'
+                    : 'Contact only (no account yet)'}
                 </Text>
               </View>
             )}
           />
         </>
       )}
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F7F7F5',
-    paddingHorizontal: 24,
-    paddingTop: 56,
-  },
+  container: { flex: 1, backgroundColor: '#F7F7F5' },
+  pad: { paddingHorizontal: 24, paddingTop: 52, paddingBottom: 40 },
   center: {
     flex: 1,
-    alignItems: 'center',
     justifyContent: 'center',
+    alignItems: 'center',
     backgroundColor: '#F7F7F5',
   },
-  back: { color: '#1A5F9E', fontSize: 16, marginBottom: 8 },
-  title: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: '#152447',
-    marginBottom: 16,
-  },
+  title: { fontSize: 28, fontWeight: '700', color: '#152447' },
+  sub: { color: '#5C5C5C', marginBottom: 12 },
   card: {
     backgroundColor: '#fff',
     borderRadius: 16,
     padding: 16,
     borderWidth: 1,
     borderColor: '#E8E8E8',
-    marginBottom: 16,
+    marginBottom: 12,
   },
-  label: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#152447',
-    marginBottom: 8,
-  },
-  help: { fontSize: 13, color: '#5C5C5C', marginBottom: 10 },
+  label: { fontWeight: '700', color: '#152447', marginBottom: 8 },
   input: {
     borderWidth: 1,
     borderColor: '#E0E0E0',
     borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    marginBottom: 10,
-    fontSize: 16,
+    padding: 12,
+    marginBottom: 8,
     color: '#152447',
   },
   primary: {
     backgroundColor: '#AD8438',
     borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  primaryText: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  row: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
     padding: 14,
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  primaryText: { color: '#fff', fontWeight: '700' },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 },
+  chip: {
+    borderWidth: 1,
+    borderColor: '#E0E0E0',
+    borderRadius: 16,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  chipOn: { backgroundColor: '#152447', borderColor: '#152447' },
+  chipText: { fontSize: 12, color: '#5C5C5C' },
+  chipTextOn: { color: '#fff' },
+  person: {
+    backgroundColor: '#fff',
+    padding: 14,
+    borderRadius: 12,
     marginBottom: 8,
     borderWidth: 1,
     borderColor: '#E8E8E8',
   },
-  rowTitle: { fontSize: 15, color: '#152447', fontWeight: '600' },
-  rowMeta: { fontSize: 13, color: '#5C5C5C', marginTop: 2 },
+  personName: { fontWeight: '700', color: '#152447' },
+  muted: { color: '#5C5C5C', fontSize: 13, marginTop: 2 },
 });

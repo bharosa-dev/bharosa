@@ -10,20 +10,14 @@ export type Medicine = {
   created_at: string;
 };
 
-export type MedicineSchedule = {
-  id: string;
-  medicine_id: string;
-  time_of_day: string;
-  label: string | null;
-};
-
 export type DoseLog = {
   id: string;
   medicine_id: string;
-  schedule_id: string | null;
   dose_date: string;
-  status: 'pending' | 'taken' | 'skipped';
+  status: string;
   taken_at: string | null;
+  created_at: string;
+  medicine_name?: string;
 };
 
 export async function listMedicines(): Promise<Medicine[]> {
@@ -32,10 +26,7 @@ export async function listMedicines(): Promise<Medicine[]> {
     .select('id, owner_user_id, name, dosage, notes, is_paused, created_at')
     .is('deleted_at', null)
     .order('created_at', { ascending: false });
-  if (error) {
-    console.log('listMedicines', error.message);
-    return [];
-  }
+  if (error) return [];
   return (data ?? []) as Medicine[];
 }
 
@@ -44,115 +35,101 @@ export async function addMedicine(input: {
   dosage?: string;
   notes?: string;
   time_of_day?: string;
-  label?: string;
 }): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
   const { data: userData } = await supabase.auth.getUser();
   if (!userData.user) return { ok: false, message: 'Not signed in' };
-
   const { data, error } = await supabase
     .from('medicines')
     .insert({
       owner_user_id: userData.user.id,
       name: input.name.trim(),
-      dosage: input.dosage?.trim() || null,
-      notes: input.notes?.trim() || null,
+      dosage: input.dosage || null,
+      notes: input.notes || null,
     })
     .select('id')
     .single();
-
   if (error) return { ok: false, message: error.message };
-
   if (input.time_of_day) {
     await supabase.from('medicine_schedules').insert({
       medicine_id: data.id,
       time_of_day: input.time_of_day,
-      label: input.label || null,
+      label: 'Daily',
     });
   }
-
   return { ok: true, id: data.id };
 }
 
-export async function setMedicinePaused(
-  id: string,
-  is_paused: boolean
-): Promise<{ ok: true } | { ok: false; message: string }> {
+export async function setMedicinePaused(id: string, is_paused: boolean) {
   const { error } = await supabase
     .from('medicines')
-    .update({ is_paused, updated_at: new Date().toISOString() })
+    .update({ is_paused })
     .eq('id', id);
-  if (error) return { ok: false, message: error.message };
-  return { ok: true };
+  if (error) return { ok: false as const, message: error.message };
+  return { ok: true as const };
 }
 
-export async function softDeleteMedicine(
-  id: string
-): Promise<{ ok: true } | { ok: false; message: string }> {
+export async function softDeleteMedicine(id: string) {
   const { error } = await supabase
     .from('medicines')
     .update({ deleted_at: new Date().toISOString() })
     .eq('id', id);
-  if (error) return { ok: false, message: error.message };
-  return { ok: true };
-}
-
-export async function listSchedules(medicineId: string): Promise<MedicineSchedule[]> {
-  const { data } = await supabase
-    .from('medicine_schedules')
-    .select('id, medicine_id, time_of_day, label')
-    .eq('medicine_id', medicineId);
-  return (data ?? []) as MedicineSchedule[];
+  if (error) return { ok: false as const, message: error.message };
+  return { ok: true as const };
 }
 
 export async function markDose(input: {
   medicine_id: string;
-  schedule_id?: string | null;
   status: 'taken' | 'skipped' | 'pending';
-  dose_date?: string;
-}): Promise<{ ok: true } | { ok: false; message: string }> {
-  const dose_date =
-    input.dose_date || new Date().toISOString().slice(0, 10);
-
-  const { error } = await supabase.from('medicine_dose_logs').upsert(
-    {
-      medicine_id: input.medicine_id,
-      schedule_id: input.schedule_id ?? null,
-      dose_date,
-      status: input.status,
-      taken_at:
-        input.status === 'taken' ? new Date().toISOString() : null,
-    },
-    { onConflict: 'medicine_id,schedule_id,dose_date' }
-  );
-
-  if (error) return { ok: false, message: error.message };
-  return { ok: true };
+}) {
+  const dose_date = new Date().toISOString().slice(0, 10);
+  const { error } = await supabase.from('medicine_dose_logs').insert({
+    medicine_id: input.medicine_id,
+    dose_date,
+    status: input.status,
+    taken_at: input.status === 'taken' ? new Date().toISOString() : null,
+  });
+  if (error) return { ok: false as const, message: error.message };
+  return { ok: true as const };
 }
 
-export async function todayDoseStats(): Promise<{
-  taken: number;
-  pending: number;
-  skipped: number;
-}> {
-  const today = new Date().toISOString().slice(0, 10);
+export async function listRecentDoseLogs(limit = 20): Promise<DoseLog[]> {
+  const { data, error } = await supabase
+    .from('medicine_dose_logs')
+    .select('id, medicine_id, dose_date, status, taken_at, created_at')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) return [];
+  const logs = (data ?? []) as DoseLog[];
+  const ids = Array.from(new Set(logs.map((l) => l.medicine_id)));
+  if (!ids.length) return logs;
+  const { data: meds } = await supabase
+    .from('medicines')
+    .select('id, name')
+    .in('id', ids);
+  return logs.map((l) => ({
+    ...l,
+    medicine_name: meds?.find((m) => m.id === l.medicine_id)?.name,
+  }));
+}
+
+export async function todayDoseStats() {
   const meds = await listMedicines();
   const active = meds.filter((m) => !m.is_paused);
-  if (!active.length) return { taken: 0, pending: 0, skipped: 0 };
-
-  const ids = active.map((m) => m.id);
+  const today = new Date().toISOString().slice(0, 10);
   const { data: logs } = await supabase
     .from('medicine_dose_logs')
-    .select('status')
-    .in('medicine_id', ids)
-    .eq('dose_date', today);
-
+    .select('status, medicine_id')
+    .eq('dose_date', today)
+    .in(
+      'medicine_id',
+      active.map((m) => m.id).concat(['00000000-0000-0000-0000-000000000000'])
+    );
   let taken = 0;
   let skipped = 0;
   for (const l of logs ?? []) {
     if (l.status === 'taken') taken++;
     if (l.status === 'skipped') skipped++;
   }
-  // pending ≈ active meds without taken today (simple model)
   const pending = Math.max(0, active.length - taken - skipped);
   return { taken, pending, skipped };
 }

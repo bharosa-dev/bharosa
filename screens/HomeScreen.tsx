@@ -4,8 +4,6 @@ import {
   Text,
   StyleSheet,
   Pressable,
-  ActivityIndicator,
-  Alert,
   ScrollView,
   RefreshControl,
   TextInput,
@@ -17,10 +15,10 @@ import {
   listMyDocuments,
   getAttentionDocuments,
   formatExpiryLabel,
-  computeVaultScore,
-  quickAddWithPhoto,
+  displayTitle,
   DocumentRow,
 } from '../lib/documents';
+import { computeVaultScore } from '../lib/score';
 import { filterDocumentsBySearch } from '../lib/search';
 import { supabase } from '../lib/supabase';
 import { getMyFamily } from '../lib/family';
@@ -28,135 +26,98 @@ import { todayDoseStats } from '../lib/medicines';
 
 type Props = {
   profile: Profile | null;
-  onSignOut: () => void;
   onOpenVault: () => void;
+  onOpenAdd: () => void;
+  onOpenMeds: () => void;
+  onOpenFamily: () => void;
+  onOpenAccount: () => void;
   onOpenDocument: (id: string, doc?: DocumentRow) => void;
-  onOpenMedicines: () => void;
 };
 
 export default function HomeScreen({
   profile,
-  onSignOut,
   onOpenVault,
+  onOpenAdd,
+  onOpenMeds,
+  onOpenFamily,
+  onOpenAccount,
   onOpenDocument,
-  onOpenMedicines,
 }: Props) {
   const [docs, setDocs] = useState<DocumentRow[]>([]);
-  const [attention, setAttention] = useState<DocumentRow[]>([]);
   const [score, setScore] = useState(0);
   const [tips, setTips] = useState<string[]>([]);
-  const [ownedCount, setOwnedCount] = useState(0);
-  const [sharedCount, setSharedCount] = useState(0);
+  const [owned, setOwned] = useState(0);
+  const [shared, setShared] = useState(0);
+  const [attention, setAttention] = useState<DocumentRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [adding, setAdding] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQ, setSearchQ] = useState('');
-  const [medStats, setMedStats] = useState({ taken: 0, pending: 0, skipped: 0 });
+  const [q, setQ] = useState('');
+  const [med, setMed] = useState({ taken: 0, pending: 0, skipped: 0 });
 
-  const applyDocs = useCallback(async (rows: DocumentRow[], userId: string | null) => {
+  const load = useCallback(async () => {
+    const { data: userData } = await supabase.auth.getUser();
+    const uid = userData.user?.id ?? null;
+    const { docs: rows } = await listMyDocumentsCached();
     setDocs(rows);
     setAttention(getAttentionDocuments(rows, 30).slice(0, 5));
-    if (userId) {
-      setOwnedCount(rows.filter((d) => d.owner_user_id === userId).length);
-      setSharedCount(rows.filter((d) => d.owner_user_id !== userId).length);
+    if (uid) {
+      setOwned(rows.filter((d) => d.owner_user_id === uid).length);
+      setShared(rows.filter((d) => d.owner_user_id !== uid).length);
     }
     let hasFamily = false;
     try {
       hasFamily = !!(await getMyFamily());
     } catch {
-      hasFamily = false;
+      /* */
     }
-    const s = computeVaultScore({ docs: rows, uid: userId, hasFamily });
+    const s = computeVaultScore({ docs: rows, uid, hasFamily });
     setScore(s.score);
     setTips(s.tips);
+    try {
+      setMed(await todayDoseStats());
+    } catch {
+      /* */
+    }
+    setLoading(false);
+    void listMyDocuments().then(async (fresh) => {
+      setDocs(fresh);
+      setAttention(getAttentionDocuments(fresh, 30).slice(0, 5));
+      if (uid) {
+        setOwned(fresh.filter((d) => d.owner_user_id === uid).length);
+        setShared(fresh.filter((d) => d.owner_user_id !== uid).length);
+      }
+      const s2 = computeVaultScore({ docs: fresh, uid, hasFamily });
+      setScore(s2.score);
+      setTips(s2.tips);
+    });
   }, []);
 
-  const load = useCallback(
-    async (forceNetwork = false) => {
-      try {
-        const { data: userData } = await supabase.auth.getUser();
-        const userId = userData.user?.id ?? null;
-        const { docs: rows, fromCache } = await listMyDocumentsCached({
-          forceNetwork,
-        });
-        await applyDocs(rows, userId);
-        if (fromCache && !forceNetwork) {
-          const fresh = await listMyDocuments();
-          await applyDocs(fresh, userId);
-        }
-        try {
-          setMedStats(await todayDoseStats());
-        } catch {
-          /* medicines table may not exist yet */
-        }
-      } finally {
-        setLoading(false);
-      }
-    },
-    [applyDocs]
-  );
-
   useEffect(() => {
-    load(false);
+    load();
   }, [load]);
 
-  const searchResults = filterDocumentsBySearch(docs, searchQ);
-
-  const onQuickAdd = () => {
-    Alert.alert('Add document', 'Photo first — details later', [
-      {
-        text: 'Camera',
-        onPress: async () => {
-          setAdding(true);
-          const r = await quickAddWithPhoto('camera');
-          setAdding(false);
-          if (!r.ok) {
-            if (r.message !== 'Cancelled') Alert.alert('Could not add', r.message);
-            return;
-          }
-          await load(true);
-          onOpenDocument(r.id);
-        },
-      },
-      {
-        text: 'Photo library',
-        onPress: async () => {
-          setAdding(true);
-          const r = await quickAddWithPhoto('library');
-          setAdding(false);
-          if (!r.ok) {
-            if (r.message !== 'Cancelled') Alert.alert('Could not add', r.message);
-            return;
-          }
-          await load(true);
-          onOpenDocument(r.id);
-        },
-      },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
-  };
-
-  const displayName = profile?.full_name || 'there';
+  const results = filterDocumentsBySearch(docs, q);
   const scoreColor =
     score >= 80 ? '#1F6F54' : score >= 50 ? '#AD8438' : '#A96A2A';
 
   return (
     <View style={{ flex: 1, backgroundColor: '#F7F7F5' }}>
       <ScrollView
-        style={styles.home}
-        contentContainerStyle={{ paddingBottom: 100 }}
+        contentContainerStyle={styles.pad}
         refreshControl={
-          <RefreshControl refreshing={loading} onRefresh={() => load(true)} />
+          <RefreshControl refreshing={loading} onRefresh={load} />
         }
       >
         <Text style={styles.brand}>Bharosa</Text>
-        <Text style={styles.hello}>Hi, {displayName}</Text>
+        <Text style={styles.hello}>
+          Hi, {profile?.full_name || 'there'}
+        </Text>
 
         <View style={styles.scoreCard}>
-          <Text style={styles.scoreLabel}>Vault readiness</Text>
-          <Text style={[styles.scoreNumber, { color: scoreColor }]}>
-            {loading && docs.length === 0 ? '—' : score}
-            <Text style={styles.scoreOutOf}> / 100</Text>
+          <Text style={styles.muted}>Vault readiness</Text>
+          <Text style={[styles.score, { color: scoreColor }]}>
+            {score}
+            <Text style={styles.out}> / 100</Text>
           </Text>
           {tips.map((t) => (
             <Text key={t} style={styles.tip}>
@@ -165,87 +126,73 @@ export default function HomeScreen({
           ))}
         </View>
 
-        <View style={styles.statsRow}>
-          <View style={styles.statCard}>
-            <Text style={styles.statNumber}>{ownedCount}</Text>
-            <Text style={styles.statLabel}>My docs</Text>
-          </View>
-          <View style={styles.statCard}>
-            <Text style={styles.statNumber}>{sharedCount}</Text>
-            <Text style={styles.statLabel}>Shared</Text>
-          </View>
+        <View style={styles.grid}>
+          <Pressable style={styles.tile} onPress={onOpenAdd}>
+            <Text style={styles.tileTitle}>Add</Text>
+            <Text style={styles.tileSub}>Document</Text>
+          </Pressable>
+          <Pressable style={styles.tile} onPress={() => setSearchOpen(true)}>
+            <Text style={styles.tileTitle}>Search</Text>
+            <Text style={styles.tileSub}>Find docs</Text>
+          </Pressable>
+          <Pressable style={styles.tile} onPress={onOpenVault}>
+            <Text style={styles.tileTitle}>{owned}</Text>
+            <Text style={styles.tileSub}>My docs</Text>
+          </Pressable>
+          <Pressable style={styles.tile} onPress={onOpenVault}>
+            <Text style={styles.tileTitle}>{shared}</Text>
+            <Text style={styles.tileSub}>Shared</Text>
+          </Pressable>
+          <Pressable style={styles.tile} onPress={onOpenMeds}>
+            <Text style={styles.tileTitle}>
+              {med.taken}/{med.taken + med.pending}
+            </Text>
+            <Text style={styles.tileSub}>Meds today</Text>
+          </Pressable>
+          <Pressable style={styles.tile} onPress={onOpenFamily}>
+            <Text style={styles.tileTitle}>Family</Text>
+            <Text style={styles.tileSub}>People</Text>
+          </Pressable>
         </View>
 
-        <Pressable style={styles.medBanner} onPress={onOpenMedicines}>
-          <Text style={styles.medTitle}>Today medicines</Text>
-          <Text style={styles.medBody}>
-            Taken {medStats.taken} · Pending {medStats.pending} · Skipped{' '}
-            {medStats.skipped}
-          </Text>
+        <Pressable style={styles.linkRow} onPress={onOpenAccount}>
+          <Text style={styles.linkText}>My account →</Text>
         </Pressable>
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Needs attention</Text>
           {attention.length === 0 ? (
-            <Text style={styles.cardBody}>Nothing due in 30 days.</Text>
+            <Text style={styles.muted}>Nothing due in 30 days</Text>
           ) : (
             attention.map((d) => (
               <Pressable
                 key={d.id}
-                style={styles.attentionRow}
                 onPress={() => onOpenDocument(d.id, d)}
+                style={{ marginBottom: 8 }}
               >
-                <Text style={styles.attentionTitle}>{d.title}</Text>
-                <Text style={styles.attentionMeta}>
+                <Text style={styles.docTitle}>{displayTitle(d)}</Text>
+                <Text style={styles.exp}>
                   {formatExpiryLabel(d.expiry_date)}
                 </Text>
               </Pressable>
             ))
           )}
         </View>
-
-        <Pressable style={styles.secondaryBtn} onPress={onOpenVault}>
-          <Text style={styles.secondaryBtnText}>Open full Vault</Text>
-        </Pressable>
-
-        <Pressable style={styles.signOut} onPress={onSignOut}>
-          <Text style={styles.signOutText}>Sign out</Text>
-        </Pressable>
       </ScrollView>
 
-      <View style={styles.actionBar}>
-        <Pressable style={styles.actionBtn} onPress={() => setSearchOpen(true)}>
-          <Text style={styles.actionText}>Search</Text>
-        </Pressable>
-        <Pressable
-          style={[styles.actionBtn, styles.actionPrimary]}
-          onPress={onQuickAdd}
-          disabled={adding}
-        >
-          {adding ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={[styles.actionText, { color: '#fff' }]}>Add</Text>
-          )}
-        </Pressable>
-        <Pressable style={styles.actionBtn} onPress={() => load(true)}>
-          <Text style={styles.actionText}>Home</Text>
-        </Pressable>
-      </View>
-
       <Modal visible={searchOpen} animationType="slide">
-        <View style={styles.searchModal}>
-          <Text style={styles.searchTitle}>Search documents</Text>
+        <View style={styles.searchWrap}>
+          <Text style={styles.cardTitle}>Search</Text>
           <TextInput
-            style={styles.searchInput}
-            placeholder='Try "washing" or "insurance"'
+            style={styles.input}
+            placeholder='e.g. washing, car, insurance'
             placeholderTextColor="#8A8A8A"
-            value={searchQ}
-            onChangeText={setSearchQ}
+            value={q}
+            onChangeText={setQ}
             autoFocus
           />
           <ScrollView>
-            {searchResults.map((d) => (
+            {results.map((d) => (
               <Pressable
                 key={d.id}
                 style={styles.searchRow}
@@ -254,19 +201,18 @@ export default function HomeScreen({
                   onOpenDocument(d.id, d);
                 }}
               >
-                <Text style={styles.attentionTitle}>{d.title}</Text>
-                <Text style={styles.rowMeta}>
-                  {d.doc_type}
-                  {d.issuer ? ` · ${d.issuer}` : ''}
+                <Text style={styles.docTitle}>{displayTitle(d)}</Text>
+                <Text style={styles.muted}>
+                  {d.issuer || d.doc_type}
                 </Text>
               </Pressable>
             ))}
-            {searchQ.trim() && searchResults.length === 0 && (
-              <Text style={styles.cardBody}>No matches.</Text>
-            )}
           </ScrollView>
-          <Pressable style={styles.secondaryBtn} onPress={() => setSearchOpen(false)}>
-            <Text style={styles.secondaryBtnText}>Close</Text>
+          <Pressable
+            style={styles.secondary}
+            onPress={() => setSearchOpen(false)}
+          >
+            <Text style={styles.secondaryText}>Close</Text>
           </Pressable>
         </View>
       </Modal>
@@ -275,100 +221,63 @@ export default function HomeScreen({
 }
 
 const styles = StyleSheet.create({
-  home: { flex: 1, paddingHorizontal: 24, paddingTop: 56 },
+  pad: { paddingHorizontal: 20, paddingTop: 52, paddingBottom: 24 },
   brand: { fontSize: 28, fontWeight: '700', color: '#152447' },
-  hello: { fontSize: 16, color: '#5C5C5C', marginBottom: 16, marginTop: 4 },
+  hello: { color: '#5C5C5C', marginBottom: 12, marginTop: 4 },
   scoreCard: {
     backgroundColor: '#fff',
     borderRadius: 16,
     padding: 16,
+    borderWidth: 1,
+    borderColor: '#E8E8E8',
     marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#E8E8E8',
   },
-  scoreLabel: { fontSize: 13, fontWeight: '600', color: '#5C5C5C', marginBottom: 4 },
-  scoreNumber: { fontSize: 40, fontWeight: '700' },
-  scoreOutOf: { fontSize: 18, color: '#5C5C5C', fontWeight: '600' },
-  tip: { fontSize: 13, color: '#5C5C5C', marginTop: 4 },
-  statsRow: { flexDirection: 'row', gap: 12, marginBottom: 12 },
-  statCard: {
-    flex: 1,
+  score: { fontSize: 40, fontWeight: '700' },
+  out: { fontSize: 18, color: '#5C5C5C' },
+  tip: { color: '#5C5C5C', marginTop: 4, fontSize: 13 },
+  muted: { color: '#5C5C5C', fontSize: 13 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  tile: {
+    width: '31%',
+    flexGrow: 1,
+    minWidth: '30%',
     backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 16,
+    borderRadius: 14,
+    padding: 14,
     borderWidth: 1,
     borderColor: '#E8E8E8',
   },
-  statNumber: { fontSize: 28, fontWeight: '700', color: '#AD8438', marginBottom: 4 },
-  statLabel: { fontSize: 13, color: '#5C5C5C', fontWeight: '600' },
-  medBanner: {
-    backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#E8E8E8',
-  },
-  medTitle: { fontSize: 16, fontWeight: '700', color: '#152447' },
-  medBody: { fontSize: 14, color: '#5C5C5C', marginTop: 4 },
+  tileTitle: { fontSize: 18, fontWeight: '700', color: '#AD8438' },
+  tileSub: { fontSize: 12, color: '#5C5C5C', marginTop: 4 },
+  linkRow: { marginVertical: 12 },
+  linkText: { color: '#1A5F9E', fontWeight: '600' },
   card: {
     backgroundColor: '#fff',
     borderRadius: 16,
     padding: 16,
-    marginBottom: 12,
     borderWidth: 1,
     borderColor: '#E8E8E8',
   },
-  cardTitle: { fontSize: 16, fontWeight: '700', color: '#152447', marginBottom: 8 },
-  cardBody: { fontSize: 14, color: '#5C5C5C' },
-  attentionRow: { marginBottom: 10 },
-  attentionTitle: { fontSize: 15, fontWeight: '600', color: '#152447' },
-  attentionMeta: { fontSize: 13, color: '#A96A2A', marginTop: 2 },
-  rowMeta: { fontSize: 13, color: '#5C5C5C', marginTop: 2 },
-  secondaryBtn: {
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#AD8438',
+  cardTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#152447',
+    marginBottom: 8,
   },
-  secondaryBtnText: { color: '#AD8438', fontSize: 16, fontWeight: '600' },
-  signOut: { marginTop: 20, alignItems: 'center', padding: 12 },
-  signOutText: { color: '#5C5C5C', fontSize: 15 },
-  actionBar: {
-    flexDirection: 'row',
-    borderTopWidth: 1,
-    borderTopColor: '#E8E8E8',
-    backgroundColor: '#fff',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    paddingBottom: 16,
-    gap: 8,
-  },
-  actionBtn: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
-  },
-  actionPrimary: { backgroundColor: '#AD8438', borderColor: '#AD8438' },
-  actionText: { fontWeight: '700', color: '#152447', fontSize: 15 },
-  searchModal: {
+  docTitle: { fontSize: 15, fontWeight: '600', color: '#152447' },
+  exp: { fontSize: 13, color: '#A96A2A' },
+  searchWrap: {
     flex: 1,
     backgroundColor: '#F7F7F5',
     paddingTop: 56,
-    paddingHorizontal: 24,
+    paddingHorizontal: 20,
   },
-  searchTitle: { fontSize: 22, fontWeight: '700', color: '#152447', marginBottom: 12 },
-  searchInput: {
+  input: {
     borderWidth: 1,
     borderColor: '#E0E0E0',
     borderRadius: 12,
-    padding: 14,
+    padding: 12,
     backgroundColor: '#fff',
-    fontSize: 16,
     marginBottom: 12,
     color: '#152447',
   },
@@ -380,4 +289,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E8E8E8',
   },
+  secondary: {
+    borderWidth: 1,
+    borderColor: '#AD8438',
+    borderRadius: 12,
+    padding: 14,
+    alignItems: 'center',
+    marginVertical: 16,
+  },
+  secondaryText: { color: '#AD8438', fontWeight: '600' },
 });

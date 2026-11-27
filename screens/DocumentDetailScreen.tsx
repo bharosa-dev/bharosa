@@ -5,35 +5,29 @@ import {
   StyleSheet,
   Pressable,
   Alert,
-  ActivityIndicator,
-  Linking,
   ScrollView,
   TextInput,
+  Linking,
+  ActivityIndicator,
 } from 'react-native';
-import { supabase } from '../lib/supabase';
 import {
   getDocumentById,
+  confirmDocumentFields,
   attachFileToDocument,
   getDocumentSignedUrl,
   softDeleteDocument,
-  confirmDocumentFields,
+  displayTitle,
   formatExpiryLabel,
   DocumentRow,
 } from '../lib/documents';
 import {
   getMyFamily,
-  listFamilyMembers,
+  listFamilyPeople,
+  shareDocWithContact,
   shareDocumentWithUser,
-  FamilyMember,
+  FamilyPerson,
 } from '../lib/family';
-import {
-  listSharesForDocument,
-  getMyPermissionForDocument,
-  revokeShare,
-  removeSharedDocFromMyVault,
-  permissionLabel,
-  ShareRow,
-} from '../lib/sharing';
+import { supabase } from '../lib/supabase';
 
 type Props = {
   documentId: string;
@@ -42,65 +36,37 @@ type Props = {
   onDeleted: () => void;
 };
 
-function formatUpdatedAt(iso?: string | null) {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return null;
-  return d.toLocaleString();
-}
-
 export default function DocumentDetailScreen({
   documentId,
-  initialDoc = null,
+  initialDoc,
   onBack,
   onDeleted,
 }: Props) {
-  const [doc, setDoc] = useState<DocumentRow | null>(initialDoc);
-  const [myUserId, setMyUserId] = useState<string | null>(null);
+  const [doc, setDoc] = useState<DocumentRow | null>(initialDoc ?? null);
+  const [uid, setUid] = useState<string | null>(null);
   const [loading, setLoading] = useState(!initialDoc);
-  const [busy, setBusy] = useState(false);
-  const [members, setMembers] = useState<FamilyMember[]>([]);
-  const [shares, setShares] = useState<ShareRow[]>([]);
-  const [myPerm, setMyPerm] = useState<ShareRow | null>(null);
-  const [title, setTitle] = useState(initialDoc?.title || '');
+  const [itemName, setItemName] = useState(initialDoc?.item_name || initialDoc?.title || '');
   const [issuer, setIssuer] = useState(initialDoc?.issuer || '');
-  const [expiryDate, setExpiryDate] = useState(initialDoc?.expiry_date || '');
+  const [expiry, setExpiry] = useState(initialDoc?.expiry_date || '');
+  const [people, setPeople] = useState<FamilyPerson[]>([]);
+  const [busy, setBusy] = useState(false);
 
-  const isOwner = !!(doc && myUserId && doc.owner_user_id === myUserId);
-  const canEdit = isOwner || !!myPerm?.can_edit;
+  const isOwner = !!(doc && uid && doc.owner_user_id === uid);
 
   const load = async () => {
-    if (!initialDoc) setLoading(true);
     const [{ data: userData }, row] = await Promise.all([
       supabase.auth.getUser(),
       getDocumentById(documentId),
     ]);
-    const uid = userData.user?.id ?? null;
-    setMyUserId(uid);
+    setUid(userData.user?.id ?? null);
     setDoc(row);
     if (row) {
-      setTitle(row.title || '');
+      setItemName(row.item_name || row.title || '');
       setIssuer(row.issuer || '');
-      setExpiryDate(row.expiry_date || '');
+      setExpiry(row.expiry_date || '');
     }
-    const ownerNow = !!(row && uid && row.owner_user_id === uid);
-    const tasks: Promise<unknown>[] = [
-      getMyPermissionForDocument(documentId).then(setMyPerm),
-    ];
-    if (ownerNow) {
-      tasks.push(listSharesForDocument(documentId).then(setShares));
-      tasks.push(
-        (async () => {
-          const family = await getMyFamily();
-          if (family) setMembers(await listFamilyMembers(family.id));
-          else setMembers([]);
-        })()
-      );
-    } else {
-      setShares([]);
-      setMembers([]);
-    }
-    await Promise.all(tasks);
+    const family = await getMyFamily();
+    if (family) setPeople(await listFamilyPeople(family.id));
     setLoading(false);
   };
 
@@ -108,194 +74,13 @@ export default function DocumentDetailScreen({
     load();
   }, [documentId]);
 
-  useEffect(() => {
-    const channel = supabase
-      .channel(`doc-speed-${documentId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'documents',
-          filter: `id=eq.${documentId}`,
-        },
-        () => load()
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [documentId]);
-
-  const onOpen = async () => {
-    if (!doc?.file_path) {
-      Alert.alert('No file attached');
-      return;
-    }
-    if (!isOwner && myPerm && !myPerm.can_download) {
-      Alert.alert('View only', 'Download not allowed.');
-      return;
-    }
-    const url = await getDocumentSignedUrl(doc.file_path);
-    if (!url) {
-      Alert.alert('Could not open file');
-      return;
-    }
-    Linking.openURL(url);
-  };
-
-  const onSave = async () => {
-    if (!canEdit) return;
-    if (!title.trim()) {
-      Alert.alert('Title required');
-      return;
-    }
-    setBusy(true);
-    const result = await confirmDocumentFields(documentId, {
-      title,
-      issuer,
-      expiry_date: expiryDate || null,
-    });
-    setBusy(false);
-    if (!result.ok) Alert.alert('Save failed', result.message);
-    else {
-      await load();
-      Alert.alert('Saved');
-    }
-  };
-
-  const onAttach = () => {
-    if (!isOwner) return;
-    Alert.alert('Attach', 'Choose source', [
-      {
-        text: 'Camera',
-        onPress: async () => {
-          setBusy(true);
-          const r = await attachFileToDocument(documentId, 'camera');
-          setBusy(false);
-          if (!r.ok && r.message !== 'Cancelled') Alert.alert('Error', r.message);
-          else if (r.ok) await load();
-        },
-      },
-      {
-        text: 'Library',
-        onPress: async () => {
-          setBusy(true);
-          const r = await attachFileToDocument(documentId, 'image');
-          setBusy(false);
-          if (!r.ok && r.message !== 'Cancelled') Alert.alert('Error', r.message);
-          else if (r.ok) await load();
-        },
-      },
-      {
-        text: 'PDF / file',
-        onPress: async () => {
-          setBusy(true);
-          const r = await attachFileToDocument(documentId, 'file');
-          setBusy(false);
-          if (!r.ok && r.message !== 'Cancelled') Alert.alert('Error', r.message);
-          else if (r.ok) await load();
-        },
-      },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
-  };
-
-  const onShare = () => {
-    if (!isOwner || members.length === 0) {
-      Alert.alert('Add family members first');
-      return;
-    }
-    (async () => {
-      const ids = members.map((m) => m.user_id);
-      const { data: profiles } = await supabase
-        .from('profiles')
-        .select('id, full_name, email')
-        .in('id', ids);
-      const buttons = members
-        .filter((m) => m.user_id !== myUserId)
-        .map((m) => {
-          const p = profiles?.find((x) => x.id === m.user_id);
-          const label = p?.full_name || p?.email || 'Member';
-          return {
-            text: label,
-            onPress: () => {
-              Alert.alert('Access', label, [
-                {
-                  text: 'View only',
-                  onPress: async () => {
-                    const r = await shareDocumentWithUser(documentId, m.user_id, {
-                      can_view: true,
-                      can_download: false,
-                      can_edit: false,
-                    });
-                    if (!r.ok) Alert.alert(r.message);
-                    else await load();
-                  },
-                },
-                {
-                  text: 'View + Download',
-                  onPress: async () => {
-                    const r = await shareDocumentWithUser(documentId, m.user_id, {
-                      can_view: true,
-                      can_download: true,
-                      can_edit: false,
-                    });
-                    if (!r.ok) Alert.alert(r.message);
-                    else await load();
-                  },
-                },
-                { text: 'Cancel', style: 'cancel' },
-              ]);
-            },
-          };
-        });
-      Alert.alert('Share', 'Choose member', [
-        ...buttons,
-        { text: 'Cancel', style: 'cancel' },
-      ]);
-    })();
-  };
-
-  const onDelete = () => {
-    if (!doc) return;
-    if (isOwner) {
-      Alert.alert('Remove?', doc.title, [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            const r = await softDeleteDocument(doc.id);
-            if (!r.ok) Alert.alert(r.message);
-            else onDeleted();
-          },
-        },
-      ]);
-    } else {
-      Alert.alert('Remove from your vault?', '', [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            const r = await removeSharedDocFromMyVault(doc.id);
-            if (!r.ok) Alert.alert(r.message);
-            else onDeleted();
-          },
-        },
-      ]);
-    }
-  };
-
   if (loading && !doc) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator size="large" color="#AD8438" />
+        <ActivityIndicator color="#AD8438" size="large" />
       </View>
     );
   }
-
   if (!doc) {
     return (
       <View style={styles.center}>
@@ -312,115 +97,165 @@ export default function DocumentDetailScreen({
       <Pressable onPress={onBack}>
         <Text style={styles.back}>← Vault</Text>
       </Pressable>
-      <Text style={styles.title}>{doc.title}</Text>
-      <Text style={styles.meta}>
+      <Text style={styles.title}>{displayTitle(doc)}</Text>
+      <Text style={styles.muted}>
         {doc.doc_type}
         {doc.issuer ? ` · ${doc.issuer}` : ''}
       </Text>
-      <Text style={styles.status}>
-        {isOwner ? 'You own this' : 'Shared with you'}
-      </Text>
-      {!!formatUpdatedAt(doc.updated_at || doc.created_at) && (
-        <Text style={styles.updated}>
-          Updated {formatUpdatedAt(doc.updated_at || doc.created_at)}
-        </Text>
-      )}
-
-      {!isOwner && myPerm && (
-        <View style={styles.card}>
-          <Text style={styles.label}>Access: {permissionLabel(myPerm)}</Text>
-          <Pressable style={styles.secondary} onPress={onOpen}>
-            <Text style={styles.secondaryText}>
-              {myPerm.can_download ? 'Open file' : 'View only'}
-            </Text>
-          </Pressable>
-        </View>
-      )}
-
       {!!doc.expiry_date && (
-        <View style={styles.card}>
-          <Text style={styles.label}>Expiry</Text>
-          <Text>{formatExpiryLabel(doc.expiry_date)}</Text>
-        </View>
+        <Text style={styles.exp}>{formatExpiryLabel(doc.expiry_date)}</Text>
       )}
 
-      {canEdit && (
+      {isOwner && (
         <View style={styles.card}>
-          <Text style={styles.label}>Details</Text>
+          <Text style={styles.label}>Edit details</Text>
           <TextInput
             style={styles.input}
-            value={title}
-            onChangeText={setTitle}
-            placeholder="Title"
+            value={itemName}
+            onChangeText={setItemName}
+            placeholder="Item name"
             placeholderTextColor="#8A8A8A"
           />
           <TextInput
             style={styles.input}
             value={issuer}
             onChangeText={setIssuer}
-            placeholder="Issuer"
+            placeholder="Company / issuer"
             placeholderTextColor="#8A8A8A"
           />
           <TextInput
             style={styles.input}
-            value={expiryDate}
-            onChangeText={setExpiryDate}
+            value={expiry}
+            onChangeText={setExpiry}
             placeholder="Expiry YYYY-MM-DD"
             placeholderTextColor="#8A8A8A"
           />
           <Pressable
-            style={[styles.primary, busy && { opacity: 0.6 }]}
-            onPress={onSave}
+            style={styles.primary}
             disabled={busy}
+            onPress={async () => {
+              setBusy(true);
+              await confirmDocumentFields(documentId, {
+                title: itemName,
+                item_name: itemName,
+                issuer,
+                expiry_date: expiry || null,
+              });
+              setBusy(false);
+              load();
+              Alert.alert('Saved');
+            }}
           >
             <Text style={styles.primaryText}>Save</Text>
           </Pressable>
         </View>
       )}
 
-      {isOwner && shares.length > 0 && (
+      {isOwner && (
+        <Pressable
+          style={styles.secondary}
+          onPress={() =>
+            Alert.alert('Attach', '', [
+              {
+                text: 'Photo library',
+                onPress: async () => {
+                  const r = await attachFileToDocument(documentId, 'image');
+                  if (!r.ok && r.message !== 'Cancelled') Alert.alert(r.message);
+                  else load();
+                },
+              },
+              {
+                text: 'Camera',
+                onPress: async () => {
+                  const r = await attachFileToDocument(documentId, 'camera');
+                  if (!r.ok && r.message !== 'Cancelled') Alert.alert(r.message);
+                  else load();
+                },
+              },
+              {
+                text: 'File',
+                onPress: async () => {
+                  const r = await attachFileToDocument(documentId, 'file');
+                  if (!r.ok && r.message !== 'Cancelled') Alert.alert(r.message);
+                  else load();
+                },
+              },
+              { text: 'Cancel', style: 'cancel' },
+            ])
+          }
+        >
+          <Text style={styles.secondaryText}>
+            {doc.file_path ? 'Replace file' : 'Attach file (optional)'}
+          </Text>
+        </Pressable>
+      )}
+
+      {!!doc.file_path && (
+        <Pressable
+          style={styles.secondary}
+          onPress={async () => {
+            const url = await getDocumentSignedUrl(doc.file_path!);
+            if (url) Linking.openURL(url);
+          }}
+        >
+          <Text style={styles.secondaryText}>Open file</Text>
+        </Pressable>
+      )}
+
+      {isOwner && people.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.label}>Shared with</Text>
-          {shares.map((s) => (
-            <View key={s.id} style={styles.shareRow}>
-              <Text style={{ flex: 1 }}>
-                {s.full_name || s.email || 'Member'}
+          <Text style={styles.label}>Share with family contact</Text>
+          {people.map((p) => (
+            <Pressable
+              key={p.id}
+              style={styles.shareRow}
+              onPress={async () => {
+                if (p.user_id) {
+                  const r = await shareDocumentWithUser(documentId, p.user_id, {
+                    can_download: true,
+                  });
+                  Alert.alert(r.ok ? 'Shared in app' : r.message);
+                } else {
+                  const r = await shareDocWithContact(documentId, p.id, true);
+                  Alert.alert(
+                    r.ok
+                      ? `Shared to contact. Token: ${r.token?.slice(0, 8)}… (link feature later)`
+                      : r.message || 'Failed'
+                  );
+                }
+              }}
+            >
+              <Text style={styles.docTitle}>
+                {p.full_name} ({p.relation || 'member'})
               </Text>
-              <Pressable
-                onPress={async () => {
-                  await revokeShare(s.id);
-                  load();
-                }}
-              >
-                <Text style={styles.delete}>Revoke</Text>
-              </Pressable>
-            </View>
+              <Text style={styles.muted}>
+                {p.user_id ? 'In-app share' : 'Contact share'}
+              </Text>
+            </Pressable>
           ))}
         </View>
       )}
 
       {isOwner && (
-        <Pressable style={styles.secondary} onPress={onShare}>
-          <Text style={styles.secondaryText}>Share</Text>
+        <Pressable
+          style={styles.danger}
+          onPress={() =>
+            Alert.alert('Remove document?', displayTitle(doc), [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'Remove',
+                style: 'destructive',
+                onPress: async () => {
+                  await softDeleteDocument(documentId);
+                  onDeleted();
+                },
+              },
+            ])
+          }
+        >
+          <Text style={styles.dangerText}>Remove document</Text>
         </Pressable>
       )}
-      {isOwner && (
-        <Pressable style={styles.secondary} onPress={onAttach}>
-          <Text style={styles.secondaryText}>
-            {doc.file_path ? 'Replace file' : 'Attach file'}
-          </Text>
-        </Pressable>
-      )}
-      {isOwner && !!doc.file_path && (
-        <Pressable style={styles.secondary} onPress={onOpen}>
-          <Text style={styles.secondaryText}>Open file</Text>
-        </Pressable>
-      )}
-      <Pressable style={styles.danger} onPress={onDelete}>
-        <Text style={styles.delete}>
-          {isOwner ? 'Remove document' : 'Remove for me'}
-        </Text>
-      </Pressable>
     </ScrollView>
   );
 }
@@ -430,61 +265,49 @@ const styles = StyleSheet.create({
   pad: { paddingHorizontal: 24, paddingTop: 52, paddingBottom: 40 },
   center: {
     flex: 1,
-    alignItems: 'center',
     justifyContent: 'center',
+    alignItems: 'center',
     backgroundColor: '#F7F7F5',
   },
-  back: { color: '#1A5F9E', fontSize: 16, marginBottom: 12 },
-  title: { fontSize: 26, fontWeight: '700', color: '#152447' },
-  meta: { fontSize: 15, color: '#5C5C5C', marginTop: 4 },
-  status: { fontSize: 13, color: '#1F6F54', fontWeight: '600', marginTop: 6 },
-  updated: { fontSize: 12, color: '#8A8A8A', marginBottom: 12, marginTop: 4 },
+  back: { color: '#1A5F9E', marginBottom: 12 },
+  title: { fontSize: 24, fontWeight: '700', color: '#152447' },
+  muted: { color: '#5C5C5C', marginTop: 4 },
+  exp: { color: '#A96A2A', fontWeight: '600', marginTop: 6, marginBottom: 12 },
   card: {
     backgroundColor: '#fff',
     borderRadius: 16,
     padding: 16,
-    marginBottom: 12,
     borderWidth: 1,
     borderColor: '#E8E8E8',
+    marginTop: 12,
   },
-  label: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#5C5C5C',
-    marginBottom: 8,
-  },
+  label: { fontWeight: '700', color: '#152447', marginBottom: 8 },
   input: {
     borderWidth: 1,
     borderColor: '#E0E0E0',
     borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
+    padding: 12,
     marginBottom: 8,
-    fontSize: 16,
     color: '#152447',
   },
   primary: {
     backgroundColor: '#AD8438',
     borderRadius: 12,
-    paddingVertical: 14,
+    padding: 14,
     alignItems: 'center',
-    marginTop: 4,
   },
-  primaryText: { color: '#fff', fontWeight: '700', fontSize: 16 },
+  primaryText: { color: '#fff', fontWeight: '700' },
   secondary: {
-    marginTop: 12,
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
     borderWidth: 1,
     borderColor: '#AD8438',
-  },
-  secondaryText: { color: '#AD8438', fontWeight: '600', fontSize: 16 },
-  shareRow: {
-    flexDirection: 'row',
+    borderRadius: 12,
+    padding: 14,
     alignItems: 'center',
-    marginTop: 8,
+    marginTop: 10,
   },
-  danger: { marginTop: 24, alignItems: 'center', padding: 12 },
-  delete: { color: '#A96A2A', fontWeight: '600' },
+  secondaryText: { color: '#AD8438', fontWeight: '600' },
+  shareRow: { paddingVertical: 10, borderTopWidth: 1, borderTopColor: '#F0F0F0' },
+  docTitle: { fontWeight: '600', color: '#152447' },
+  danger: { marginTop: 24, alignItems: 'center' },
+  dangerText: { color: '#A96A2A', fontWeight: '600' },
 });

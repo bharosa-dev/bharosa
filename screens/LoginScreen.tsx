@@ -32,23 +32,19 @@ export default function LoginScreen({ onLoggedIn }: Props) {
         password,
       });
       setBusy(false);
-      if (error) {
-        Alert.alert('Login failed', error.message);
-        return;
-      }
-      onLoggedIn();
+      if (error) Alert.alert('Login failed', error.message);
+      else onLoggedIn();
     } else {
       const { error } = await supabase.auth.signUp({
         email: email.trim(),
         password,
       });
       setBusy(false);
-      if (error) {
-        Alert.alert('Sign up failed', error.message);
-        return;
+      if (error) Alert.alert('Sign up failed', error.message);
+      else {
+        Alert.alert('Account created', 'You can sign in now.');
+        setMode('login');
       }
-      Alert.alert('Check email', 'Confirm if required, then sign in.');
-      setMode('login');
     }
   };
 
@@ -58,8 +54,7 @@ export default function LoginScreen({ onLoggedIn }: Props) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <Text style={styles.brand}>Bharosa</Text>
-      <Text style={styles.sub}>Your family document vault</Text>
-
+      <Text style={styles.sub}>Family documents & care</Text>
       <TextInput
         style={styles.input}
         placeholder="Email"
@@ -77,7 +72,6 @@ export default function LoginScreen({ onLoggedIn }: Props) {
         value={password}
         onChangeText={setPassword}
       />
-
       <Pressable
         style={[styles.primary, busy && { opacity: 0.6 }]}
         onPress={submit}
@@ -91,15 +85,12 @@ export default function LoginScreen({ onLoggedIn }: Props) {
           </Text>
         )}
       </Pressable>
-
       <Pressable
         onPress={() => setMode(mode === 'login' ? 'signup' : 'login')}
         style={{ marginTop: 16 }}
       >
         <Text style={styles.link}>
-          {mode === 'login'
-            ? 'New here? Create account'
-            : 'Have an account? Sign in'}
+          {mode === 'login' ? 'New? Create account' : 'Have account? Sign in'}
         </Text>
       </Pressable>
     </KeyboardAvoidingView>
@@ -123,18 +114,17 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: '#5C5C5C',
     textAlign: 'center',
-    marginBottom: 32,
+    marginBottom: 28,
     marginTop: 8,
   },
   input: {
     borderWidth: 1,
     borderColor: '#E0E0E0',
     borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
+    padding: 14,
     marginBottom: 12,
-    fontSize: 16,
     backgroundColor: '#fff',
+    fontSize: 16,
     color: '#152447',
   },
   primary: {
@@ -142,8 +132,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingVertical: 16,
     alignItems: 'center',
-    marginTop: 8,
   },
   primaryText: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  link: { color: '#1A5F9E', textAlign: 'center', fontSize: 15 },
+  link: { color: '#1A5F9E', textAlign: 'center' },
 });

@@ -5,70 +5,66 @@ import { supabase } from './lib/supabase';
 import LoginScreen from './screens/LoginScreen';
 import HomeScreen from './screens/HomeScreen';
 import VaultScreen from './screens/VaultScreen';
+import AddDocumentScreen from './screens/AddDocumentScreen';
 import DocumentDetailScreen from './screens/DocumentDetailScreen';
 import FamilyScreen from './screens/FamilyScreen';
 import MedicineScreen from './screens/MedicineScreen';
-import TabBar from './components/TabBar';
+import AccountScreen from './screens/AccountScreen';
+import TabBar, { TabKey } from './components/TabBar';
 import { ensureMyProfile, Profile } from './lib/profile';
 import { DocumentRow } from './lib/documents';
 import { clearDocumentCache } from './lib/cache';
 
-type Screen = 'home' | 'vault' | 'family' | 'detail' | 'medicines';
+type Screen =
+  | 'home'
+  | 'vault'
+  | 'family'
+  | 'meds'
+  | 'account'
+  | 'add'
+  | 'detail';
 
 export default function App() {
   const [loading, setLoading] = useState(true);
   const [session, setSession] = useState(false);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [screen, setScreen] = useState<Screen>('home');
-  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
-  const [preloadedDoc, setPreloadedDoc] = useState<DocumentRow | null>(null);
+  const [docId, setDocId] = useState<string | null>(null);
+  const [preloaded, setPreloaded] = useState<DocumentRow | null>(null);
 
-  const loadSessionAndProfile = async () => {
+  const boot = async () => {
     const { data } = await supabase.auth.getSession();
-    const hasSession = !!data.session;
-    setSession(hasSession);
-    if (hasSession) {
-      const p = await ensureMyProfile();
-      setProfile(p);
-    } else {
-      setProfile(null);
-      setScreen('home');
-      setSelectedDocId(null);
-      setPreloadedDoc(null);
-    }
+    const ok = !!data.session;
+    setSession(ok);
+    if (ok) setProfile(await ensureMyProfile());
+    else setProfile(null);
     setLoading(false);
   };
 
   useEffect(() => {
-    loadSessionAndProfile();
-    const { data: listener } = supabase.auth.onAuthStateChange(
-      async (_event, s) => {
-        const hasSession = !!s;
-        setSession(hasSession);
-        if (hasSession) {
-          const p = await ensureMyProfile();
-          setProfile(p);
-        } else {
-          setProfile(null);
-          setScreen('home');
-          setSelectedDocId(null);
-          setPreloadedDoc(null);
-        }
+    boot();
+    const { data: sub } = supabase.auth.onAuthStateChange(async (_e, s) => {
+      setSession(!!s);
+      if (s) setProfile(await ensureMyProfile());
+      else {
+        setProfile(null);
+        setScreen('home');
       }
-    );
-    return () => listener.subscription.unsubscribe();
+    });
+    return () => sub.subscription.unsubscribe();
   }, []);
 
   const signOut = async () => {
     await clearDocumentCache();
-    const { error } = await supabase.auth.signOut();
-    if (error) {
-      Alert.alert('Sign out failed', error.message);
-      return;
-    }
+    await supabase.auth.signOut();
     setSession(false);
-    setProfile(null);
     setScreen('home');
+  };
+
+  const openDoc = (id: string, doc?: DocumentRow) => {
+    setDocId(id);
+    setPreloaded(doc ?? null);
+    setScreen('detail');
   };
 
   if (loading) {
@@ -84,13 +80,13 @@ export default function App() {
     return (
       <>
         <StatusBar style="dark" />
-        <LoginScreen onLoggedIn={() => loadSessionAndProfile()} />
+        <LoginScreen onLoggedIn={boot} />
       </>
     );
   }
 
-  const showTabs =
-    screen === 'home' || screen === 'vault' || screen === 'family';
+  const tabScreens: Screen[] = ['home', 'vault', 'family', 'meds', 'account'];
+  const showTabs = tabScreens.includes(screen);
 
   return (
     <View style={styles.root}>
@@ -99,44 +95,39 @@ export default function App() {
         {screen === 'home' && (
           <HomeScreen
             profile={profile}
-            onSignOut={signOut}
             onOpenVault={() => setScreen('vault')}
-            onOpenMedicines={() => setScreen('medicines')}
-            onOpenDocument={(id, doc) => {
-              setSelectedDocId(id);
-              setPreloadedDoc(doc ?? null);
-              setScreen('detail');
-            }}
+            onOpenAdd={() => setScreen('add')}
+            onOpenMeds={() => setScreen('meds')}
+            onOpenFamily={() => setScreen('family')}
+            onOpenAccount={() => setScreen('account')}
+            onOpenDocument={openDoc}
           />
         )}
         {screen === 'vault' && (
           <VaultScreen
-            onBack={() => setScreen('home')}
-            onOpenDocument={(id, doc) => {
-              setSelectedDocId(id);
-              setPreloadedDoc(doc);
-              setScreen('detail');
-            }}
+            onOpenAdd={() => setScreen('add')}
+            onOpenDocument={openDoc}
           />
         )}
-        {screen === 'family' && (
-          <FamilyScreen onBack={() => setScreen('home')} />
+        {screen === 'add' && (
+          <AddDocumentScreen
+            onBack={() => setScreen('vault')}
+            onCreated={(id) => openDoc(id)}
+          />
         )}
-        {screen === 'medicines' && (
-          <MedicineScreen onBack={() => setScreen('home')} />
-        )}
-        {screen === 'detail' && selectedDocId && (
+        {screen === 'family' && <FamilyScreen />}
+        {screen === 'meds' && <MedicineScreen />}
+        {screen === 'account' && <AccountScreen onSignOut={signOut} />}
+        {screen === 'detail' && docId && (
           <DocumentDetailScreen
-            documentId={selectedDocId}
-            initialDoc={preloadedDoc}
+            documentId={docId}
+            initialDoc={preloaded}
             onBack={() => {
-              setSelectedDocId(null);
-              setPreloadedDoc(null);
+              setDocId(null);
               setScreen('vault');
             }}
             onDeleted={() => {
-              setSelectedDocId(null);
-              setPreloadedDoc(null);
+              setDocId(null);
               setScreen('vault');
             }}
           />
@@ -144,18 +135,8 @@ export default function App() {
       </View>
       {showTabs && (
         <TabBar
-          active={
-            screen === 'vault'
-              ? 'vault'
-              : screen === 'family'
-              ? 'family'
-              : 'home'
-          }
-          onChange={(tab) => {
-            setSelectedDocId(null);
-            setPreloadedDoc(null);
-            setScreen(tab);
-          }}
+          active={screen as TabKey}
+          onChange={(t) => setScreen(t)}
         />
       )}
     </View>
@@ -167,14 +148,9 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   center: {
     flex: 1,
-    backgroundColor: '#F7F7F5',
-    alignItems: 'center',
     justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#F7F7F5',
   },
-  hint: {
-    marginTop: 12,
-    fontSize: 18,
-    color: '#152447',
-    fontWeight: '700',
-  },
+  hint: { marginTop: 12, fontWeight: '700', color: '#152447', fontSize: 18 },
 });

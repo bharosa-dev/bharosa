@@ -1,79 +1,91 @@
-import { supabase } from './supabase';
+import { DocumentRow } from './documents';
 
-export type ScoreBreakdown = {
-  total: number;
-  grade: string;
-  expired: number;
-  dueSoon: number;
-  ok: number;
-  tracked: number;
-};
+/**
+ * Score 0–100 focused on actionable readiness.
+ * Expired docs reduce score heavily (user complaint: all expired still 85).
+ */
+export function computeVaultScore(input: {
+  docs: DocumentRow[];
+  uid: string | null;
+  hasFamily: boolean;
+}): { score: number; tips: string[] } {
+  const tips: string[] = [];
+  const uid = input.uid;
+  const mine = uid
+    ? input.docs.filter((d) => d.owner_user_id === uid)
+    : input.docs;
 
-function daysUntil(dateStr?: string | null): number | null {
-  if (!dateStr) return null;
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return null;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  d.setHours(0, 0, 0, 0);
-  return Math.round((d.getTime() - today.getTime()) / 86400000);
-}
-
-/** Deterministic score: only owned docs with track_on_score and a date */
-export async function computeLifeScore(): Promise<ScoreBreakdown> {
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) {
-    return { total: 100, grade: '—', expired: 0, dueSoon: 0, ok: 0, tracked: 0 };
+  if (mine.length === 0) {
+    return { score: 5, tips: ['Add your first document'] };
   }
 
-  const { data, error } = await supabase
-    .from('documents')
-    .select('id,expiry_date,secondary_date,track_on_score,owner_user_id')
-    .eq('owner_user_id', user.id)
-    .is('deleted_at', null);
-
-  if (error) console.log('score', error);
-
-  const tracked = (data || []).filter(
-    (d: any) => d.track_on_score !== false && (d.expiry_date || d.secondary_date)
-  );
+  const today = new Date();
+  today.setHours(12, 0, 0, 0);
 
   let expired = 0;
-  let dueSoon = 0;
-  let ok = 0;
+  let expiring30 = 0;
+  let withFile = 0;
+  let withExpiry = 0;
+  let confirmed = 0;
+  let withItemName = 0;
 
-  for (const d of tracked) {
-    const primary = daysUntil(d.expiry_date);
-    const secondary = daysUntil(d.secondary_date);
-    // worst status wins
-    const candidates = [primary, secondary].filter((x) => x != null) as number[];
-    if (!candidates.length) continue;
-    const worst = Math.min(...candidates);
-    if (worst < 0) expired += 1;
-    else if (worst <= 30) dueSoon += 1;
-    else ok += 1;
+  for (const d of mine) {
+    if (d.file_path) withFile++;
+    if (d.item_name) withItemName++;
+    if (d.confirmation_status === 'user_confirmed') confirmed++;
+    if (d.expiry_date) {
+      withExpiry++;
+      const exp = new Date(d.expiry_date + 'T12:00:00');
+      const days = Math.ceil(
+        (exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)
+      );
+      if (days < 0) expired++;
+      else if (days <= 30) expiring30++;
+    }
   }
 
-  const n = tracked.length || 1;
-  // published formula
-  let total = Math.round(100 - (40 * expired + 15 * dueSoon) / Math.max(n, 1) * (n > 0 ? 1 : 0));
-  // simpler clearer formula when counts matter more than ratio:
-  total = Math.max(0, Math.min(100, 100 - 40 * expired - 15 * dueSoon));
-  // if many OK docs, don't go negative; already capped
+  const n = mine.length;
+  let score = 40; // base for having any docs
 
-  let grade = 'A';
-  if (total < 50) grade = 'D';
-  else if (total < 70) grade = 'C';
-  else if (total < 85) grade = 'B';
-  else grade = 'A';
-  if (expired > 0 && total > 70) grade = 'C';
+  // Diversity / volume (cap)
+  score += Math.min(15, n * 3);
 
-  return {
-    total: tracked.length ? total : 100,
-    grade: tracked.length ? grade : 'A',
-    expired,
-    dueSoon,
-    ok,
-    tracked: tracked.length,
-  };
+  // Files attached
+  score += Math.round((withFile / n) * 15);
+
+  // Item names (remember appliance, not only company)
+  score += Math.round((withItemName / n) * 5);
+
+  // Expiry hygiene — this is the main fix
+  if (withExpiry === 0) {
+    score -= 10;
+    tips.push('Add expiry or warranty dates');
+  } else {
+    score += Math.round((withExpiry / n) * 10);
+  }
+
+  // Expired: strong penalty
+  if (expired > 0) {
+    score -= Math.min(40, expired * 12);
+    tips.push(`${expired} document(s) expired — renew or update dates`);
+  }
+
+  if (expiring30 > 0) {
+    score -= Math.min(15, expiring30 * 5);
+    tips.push(`${expiring30} due within 30 days`);
+  }
+
+  // Confirmed
+  score += Math.round((confirmed / n) * 10);
+
+  if (input.hasFamily) score += 8;
+  else tips.push('Add family people for sharing');
+
+  score = Math.max(0, Math.min(100, Math.round(score)));
+
+  if (score >= 80 && tips.length === 0) {
+    tips.push('Vault looks healthy');
+  }
+
+  return { score, tips: tips.slice(0, 4) };
 }

@@ -16,25 +16,25 @@ import {
   setMedicinePaused,
   softDeleteMedicine,
   markDose,
+  listRecentDoseLogs,
   todayDoseStats,
   Medicine,
+  DoseLog,
 } from '../lib/medicines';
 
-type Props = { onBack: () => void };
-
-export default function MedicineScreen({ onBack }: Props) {
+export default function MedicineScreen() {
   const [meds, setMeds] = useState<Medicine[]>([]);
+  const [history, setHistory] = useState<DoseLog[]>([]);
+  const [stats, setStats] = useState({ taken: 0, pending: 0, skipped: 0 });
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
   const [dosage, setDosage] = useState('');
-  const [time, setTime] = useState('08:00');
-  const [stats, setStats] = useState({ taken: 0, pending: 0, skipped: 0 });
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const rows = await listMedicines();
-    setMeds(rows);
+    setMeds(await listMedicines());
+    setHistory(await listRecentDoseLogs(20));
     setStats(await todayDoseStats());
     setLoading(false);
   }, []);
@@ -52,63 +52,46 @@ export default function MedicineScreen({ onBack }: Props) {
     const r = await addMedicine({
       name,
       dosage,
-      time_of_day: time || '08:00',
-      label: 'Daily',
+      time_of_day: '08:00',
     });
     setBusy(false);
-    if (!r.ok) Alert.alert('Error', r.message);
+    if (!r.ok) Alert.alert(r.message);
     else {
       setName('');
       setDosage('');
-      await load();
+      load();
     }
   };
 
   return (
     <View style={styles.container}>
-      <Pressable onPress={onBack}>
-        <Text style={styles.back}>← Home</Text>
-      </Pressable>
       <Text style={styles.title}>Medicines</Text>
-
       <View style={styles.stats}>
         <Text style={styles.stat}>Taken {stats.taken}</Text>
         <Text style={styles.stat}>Pending {stats.pending}</Text>
         <Text style={styles.stat}>Skipped {stats.skipped}</Text>
       </View>
       <Text style={styles.note}>
-        Notifications need a production/dev build (limited in Expo Go).
+        Push notifications need a real APK build (not Expo Go).
       </Text>
 
       <View style={styles.card}>
-        <Text style={styles.label}>Add medicine</Text>
         <TextInput
           style={styles.input}
-          placeholder="Name (e.g. Thyronorm)"
+          placeholder="Medicine name"
           placeholderTextColor="#8A8A8A"
           value={name}
           onChangeText={setName}
         />
         <TextInput
           style={styles.input}
-          placeholder="Dosage (e.g. 50mcg)"
+          placeholder="Dosage"
           placeholderTextColor="#8A8A8A"
           value={dosage}
           onChangeText={setDosage}
         />
-        <TextInput
-          style={styles.input}
-          placeholder="Time HH:MM (24h)"
-          placeholderTextColor="#8A8A8A"
-          value={time}
-          onChangeText={setTime}
-        />
-        <Pressable
-          style={[styles.primary, busy && { opacity: 0.6 }]}
-          onPress={onAdd}
-          disabled={busy}
-        >
-          <Text style={styles.primaryText}>Save medicine</Text>
+        <Pressable style={styles.primary} onPress={onAdd} disabled={busy}>
+          <Text style={styles.primaryText}>Add medicine</Text>
         </Pressable>
       </View>
 
@@ -121,8 +104,26 @@ export default function MedicineScreen({ onBack }: Props) {
           refreshControl={
             <RefreshControl refreshing={loading} onRefresh={load} />
           }
-          ListEmptyComponent={
-            <Text style={styles.empty}>No medicines yet.</Text>
+          ListHeaderComponent={
+            <Text style={styles.section}>Today / active</Text>
+          }
+          ListFooterComponent={
+            <View style={{ marginTop: 16 }}>
+              <Text style={styles.section}>Last 20 records</Text>
+              {history.map((h) => (
+                <View key={h.id} style={styles.hist}>
+                  <Text style={styles.histTitle}>
+                    {h.medicine_name || 'Medicine'} · {h.status}
+                  </Text>
+                  <Text style={styles.muted}>
+                    {h.dose_date}
+                    {h.taken_at
+                      ? ` · ${new Date(h.taken_at).toLocaleString()}`
+                      : ''}
+                  </Text>
+                </View>
+              ))}
+            </View>
           }
           renderItem={({ item }) => (
             <View style={styles.row}>
@@ -132,19 +133,16 @@ export default function MedicineScreen({ onBack }: Props) {
                   {item.is_paused ? ' (paused)' : ''}
                 </Text>
                 {!!item.dosage && (
-                  <Text style={styles.rowMeta}>{item.dosage}</Text>
+                  <Text style={styles.muted}>{item.dosage}</Text>
                 )}
               </View>
               <Pressable
                 onPress={async () => {
-                  await markDose({
-                    medicine_id: item.id,
-                    status: 'taken',
-                  });
+                  await markDose({ medicine_id: item.id, status: 'taken' });
                   load();
                 }}
               >
-                <Text style={styles.action}>Taken</Text>
+                <Text style={styles.act}>Taken</Text>
               </Pressable>
               <Pressable
                 onPress={async () => {
@@ -152,7 +150,7 @@ export default function MedicineScreen({ onBack }: Props) {
                   load();
                 }}
               >
-                <Text style={styles.action}>
+                <Text style={styles.act}>
                   {item.is_paused ? 'Resume' : 'Pause'}
                 </Text>
               </Pressable>
@@ -171,7 +169,7 @@ export default function MedicineScreen({ onBack }: Props) {
                   ])
                 }
               >
-                <Text style={styles.danger}>Del</Text>
+                <Text style={styles.del}>Del</Text>
               </Pressable>
             </View>
           )}
@@ -188,70 +186,69 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
     paddingTop: 52,
   },
-  back: { color: '#1A5F9E', fontSize: 16, marginBottom: 8 },
-  title: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: '#152447',
-    marginBottom: 12,
-  },
-  stats: { flexDirection: 'row', gap: 12, marginBottom: 8 },
+  title: { fontSize: 28, fontWeight: '700', color: '#152447' },
+  stats: { flexDirection: 'row', gap: 8, marginVertical: 8 },
   stat: {
     backgroundColor: '#fff',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
+    padding: 8,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#E8E8E8',
     fontWeight: '600',
     color: '#152447',
   },
-  note: { fontSize: 12, color: '#8A8A8A', marginBottom: 12 },
+  note: { fontSize: 12, color: '#8A8A8A', marginBottom: 8 },
   card: {
     backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
+    padding: 12,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: '#E8E8E8',
-  },
-  label: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#152447',
-    marginBottom: 8,
+    marginBottom: 12,
   },
   input: {
     borderWidth: 1,
     borderColor: '#E0E0E0',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
+    borderRadius: 10,
+    padding: 10,
     marginBottom: 8,
-    fontSize: 16,
     color: '#152447',
   },
   primary: {
     backgroundColor: '#AD8438',
-    borderRadius: 12,
-    paddingVertical: 14,
+    borderRadius: 10,
+    padding: 12,
     alignItems: 'center',
   },
   primaryText: { color: '#fff', fontWeight: '700' },
-  empty: { textAlign: 'center', color: '#5C5C5C', marginTop: 24 },
+  section: {
+    fontWeight: '700',
+    color: '#152447',
+    marginBottom: 8,
+    marginTop: 4,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#fff',
-    borderRadius: 12,
     padding: 12,
+    borderRadius: 12,
     marginBottom: 8,
     borderWidth: 1,
     borderColor: '#E8E8E8',
     gap: 8,
   },
-  rowTitle: { fontSize: 15, fontWeight: '600', color: '#152447' },
-  rowMeta: { fontSize: 13, color: '#5C5C5C' },
-  action: { color: '#1A5F9E', fontWeight: '600', fontSize: 13 },
-  danger: { color: '#A96A2A', fontWeight: '600', fontSize: 13 },
+  rowTitle: { fontWeight: '600', color: '#152447' },
+  muted: { color: '#5C5C5C', fontSize: 13 },
+  act: { color: '#1A5F9E', fontWeight: '600', fontSize: 13 },
+  del: { color: '#A96A2A', fontWeight: '600', fontSize: 13 },
+  hist: {
+    backgroundColor: '#fff',
+    padding: 10,
+    borderRadius: 10,
+    marginBottom: 6,
+    borderWidth: 1,
+    borderColor: '#E8E8E8',
+  },
+  histTitle: { fontWeight: '600', color: '#152447' },
 });

@@ -1,36 +1,28 @@
-import { DocumentRow } from './documents';
+import { DocumentRow, displayTitle } from './documents';
 
-/** Synonyms so "washing" also matches washer / washing machine docs */
 const SYNONYMS: Record<string, string[]> = {
   washing: ['wash', 'washer', 'laundry', 'washing machine', 'detergent'],
-  machine: ['appliance', 'device'],
-  insurance: ['policy', 'premium', 'insurer'],
-  health: ['medical', 'hospital', 'lab', 'report'],
-  car: ['vehicle', 'auto', 'rc', 'insurance'],
-  aadhaar: ['aadhar', 'uid', 'identity'],
-  pan: ['tax', 'income'],
-  bill: ['invoice', 'utility', 'electricity', 'water'],
-  passport: ['travel', 'visa'],
+  machine: ['appliance'],
+  insurance: ['policy', 'premium'],
+  car: ['vehicle', 'auto', 'rc'],
+  bike: ['two wheeler', 'scooter'],
+  health: ['medical', 'hospital'],
+  school: ['education', 'marks', 'board'],
 };
 
-function expandQuery(q: string): string[] {
-  const tokens = q
-    .toLowerCase()
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
-  const expanded = new Set<string>(tokens);
+function expand(q: string): string[] {
+  const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const set = new Set(tokens);
   for (const t of tokens) {
-    const syns = SYNONYMS[t];
-    if (syns) syns.forEach((s) => expanded.add(s));
-    for (const [key, vals] of Object.entries(SYNONYMS)) {
-      if (vals.includes(t) || key.includes(t)) {
-        expanded.add(key);
-        vals.forEach((s) => expanded.add(s));
+    (SYNONYMS[t] || []).forEach((s) => set.add(s));
+    for (const [k, vals] of Object.entries(SYNONYMS)) {
+      if (vals.some((v) => v.includes(t) || t.includes(v))) {
+        set.add(k);
+        vals.forEach((v) => set.add(v));
       }
     }
   }
-  return Array.from(expanded);
+  return Array.from(set);
 }
 
 export function filterDocumentsBySearch(
@@ -39,9 +31,9 @@ export function filterDocumentsBySearch(
 ): DocumentRow[] {
   const q = query.trim().toLowerCase();
   if (!q) return docs;
-  const terms = expandQuery(q);
+  const terms = expand(q);
   return docs.filter((d) => {
-    const hay = `${d.title} ${d.doc_type} ${d.issuer || ''} ${d.notes || ''}`.toLowerCase();
+    const hay = `${displayTitle(d)} ${d.title} ${d.doc_type} ${d.issuer || ''} ${d.category || ''} ${JSON.stringify(d.meta || {})}`.toLowerCase();
     return terms.some((t) => hay.includes(t));
   });
 }
