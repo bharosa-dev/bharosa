@@ -34,7 +34,6 @@ import {
   permissionLabel,
   ShareRow,
 } from '../lib/sharing';
-import ExpiryDateField from '../components/ExpiryDateField';
 
 type Props = {
   documentId: string;
@@ -63,7 +62,6 @@ export default function DocumentDetailScreen({
   const [members, setMembers] = useState<FamilyMember[]>([]);
   const [shares, setShares] = useState<ShareRow[]>([]);
   const [myPerm, setMyPerm] = useState<ShareRow | null>(null);
-
   const [title, setTitle] = useState(initialDoc?.title || '');
   const [issuer, setIssuer] = useState(initialDoc?.issuer || '');
   const [expiryDate, setExpiryDate] = useState(initialDoc?.expiry_date || '');
@@ -73,12 +71,10 @@ export default function DocumentDetailScreen({
 
   const load = async () => {
     if (!initialDoc) setLoading(true);
-
     const [{ data: userData }, row] = await Promise.all([
       supabase.auth.getUser(),
       getDocumentById(documentId),
     ]);
-
     const uid = userData.user?.id ?? null;
     setMyUserId(uid);
     setDoc(row);
@@ -87,13 +83,10 @@ export default function DocumentDetailScreen({
       setIssuer(row.issuer || '');
       setExpiryDate(row.expiry_date || '');
     }
-
     const ownerNow = !!(row && uid && row.owner_user_id === uid);
-
     const tasks: Promise<unknown>[] = [
       getMyPermissionForDocument(documentId).then(setMyPerm),
     ];
-
     if (ownerNow) {
       tasks.push(listSharesForDocument(documentId).then(setShares));
       tasks.push(
@@ -107,7 +100,6 @@ export default function DocumentDetailScreen({
       setShares([]);
       setMembers([]);
     }
-
     await Promise.all(tasks);
     setLoading(false);
   };
@@ -118,7 +110,7 @@ export default function DocumentDetailScreen({
 
   useEffect(() => {
     const channel = supabase
-      .channel(`doc-${documentId}`)
+      .channel(`doc-speed-${documentId}`)
       .on(
         'postgres_changes',
         {
@@ -127,9 +119,7 @@ export default function DocumentDetailScreen({
           table: 'documents',
           filter: `id=eq.${documentId}`,
         },
-        () => {
-          load();
-        }
+        () => load()
       )
       .subscribe();
     return () => {
@@ -137,40 +127,13 @@ export default function DocumentDetailScreen({
     };
   }, [documentId]);
 
-  const runAttach = async (source: 'image' | 'camera' | 'file') => {
-    if (!isOwner) {
-      Alert.alert('Only the owner can attach files');
-      return;
-    }
-    setBusy(true);
-    const result = await attachFileToDocument(documentId, source);
-    setBusy(false);
-    if (!result.ok && result.message !== 'Cancelled') {
-      Alert.alert('Upload failed', result.message);
-      return;
-    }
-    if (result.ok) {
-      await load();
-      Alert.alert('Attached', 'File saved.');
-    }
-  };
-
-  const onAttach = () => {
-    Alert.alert('Attach file', 'Choose source', [
-      { text: 'Camera', onPress: () => runAttach('camera') },
-      { text: 'Photo library', onPress: () => runAttach('image') },
-      { text: 'Document (PDF etc.)', onPress: () => runAttach('file') },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
-  };
-
   const onOpen = async () => {
     if (!doc?.file_path) {
-      Alert.alert('No file', 'No file attached yet.');
+      Alert.alert('No file attached');
       return;
     }
     if (!isOwner && myPerm && !myPerm.can_download) {
-      Alert.alert('Download not allowed', 'Owner shared this as View only.');
+      Alert.alert('View only', 'Download not allowed.');
       return;
     }
     const url = await getDocumentSignedUrl(doc.file_path);
@@ -181,10 +144,10 @@ export default function DocumentDetailScreen({
     Linking.openURL(url);
   };
 
-  const onConfirm = async () => {
+  const onSave = async () => {
     if (!canEdit) return;
     if (!title.trim()) {
-      Alert.alert('Title is required');
+      Alert.alert('Title required');
       return;
     }
     setBusy(true);
@@ -194,150 +157,130 @@ export default function DocumentDetailScreen({
       expiry_date: expiryDate || null,
     });
     setBusy(false);
-    if (!result.ok) {
-      Alert.alert('Could not save', result.message);
-      return;
+    if (!result.ok) Alert.alert('Save failed', result.message);
+    else {
+      await load();
+      Alert.alert('Saved');
     }
-    await load();
-    Alert.alert('Saved', 'Details updated.');
+  };
+
+  const onAttach = () => {
+    if (!isOwner) return;
+    Alert.alert('Attach', 'Choose source', [
+      {
+        text: 'Camera',
+        onPress: async () => {
+          setBusy(true);
+          const r = await attachFileToDocument(documentId, 'camera');
+          setBusy(false);
+          if (!r.ok && r.message !== 'Cancelled') Alert.alert('Error', r.message);
+          else if (r.ok) await load();
+        },
+      },
+      {
+        text: 'Library',
+        onPress: async () => {
+          setBusy(true);
+          const r = await attachFileToDocument(documentId, 'image');
+          setBusy(false);
+          if (!r.ok && r.message !== 'Cancelled') Alert.alert('Error', r.message);
+          else if (r.ok) await load();
+        },
+      },
+      {
+        text: 'PDF / file',
+        onPress: async () => {
+          setBusy(true);
+          const r = await attachFileToDocument(documentId, 'file');
+          setBusy(false);
+          if (!r.ok && r.message !== 'Cancelled') Alert.alert('Error', r.message);
+          else if (r.ok) await load();
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   };
 
   const onShare = () => {
-    if (!isOwner) return;
-    if (members.length === 0) {
-      Alert.alert('No family members', 'Add a member on the Family tab first.');
+    if (!isOwner || members.length === 0) {
+      Alert.alert('Add family members first');
       return;
     }
-
     (async () => {
       const ids = members.map((m) => m.user_id);
       const { data: profiles } = await supabase
         .from('profiles')
         .select('id, full_name, email')
         .in('id', ids);
-
-      const pickMember = members.filter((m) => m.user_id !== myUserId);
-
-      const memberButtons = pickMember.map((m) => {
-        const p = profiles?.find((x) => x.id === m.user_id);
-        const label = p?.full_name || p?.email || m.user_id.slice(0, 8);
-        return {
-          text: `${label} (${m.role})`,
-          onPress: () => {
-            Alert.alert('Access level', `Sharing with ${label}`, [
-              {
-                text: 'View only',
-                onPress: async () => {
-                  const result = await shareDocumentWithUser(
-                    documentId,
-                    m.user_id,
-                    {
+      const buttons = members
+        .filter((m) => m.user_id !== myUserId)
+        .map((m) => {
+          const p = profiles?.find((x) => x.id === m.user_id);
+          const label = p?.full_name || p?.email || 'Member';
+          return {
+            text: label,
+            onPress: () => {
+              Alert.alert('Access', label, [
+                {
+                  text: 'View only',
+                  onPress: async () => {
+                    const r = await shareDocumentWithUser(documentId, m.user_id, {
                       can_view: true,
                       can_download: false,
                       can_edit: false,
-                    }
-                  );
-                  if (!result.ok) Alert.alert('Share failed', result.message);
-                  else {
-                    await load();
-                    Alert.alert('Shared', 'View only');
-                  }
+                    });
+                    if (!r.ok) Alert.alert(r.message);
+                    else await load();
+                  },
                 },
-              },
-              {
-                text: 'View + Download',
-                onPress: async () => {
-                  const result = await shareDocumentWithUser(
-                    documentId,
-                    m.user_id,
-                    {
+                {
+                  text: 'View + Download',
+                  onPress: async () => {
+                    const r = await shareDocumentWithUser(documentId, m.user_id, {
                       can_view: true,
                       can_download: true,
                       can_edit: false,
-                    }
-                  );
-                  if (!result.ok) Alert.alert('Share failed', result.message);
-                  else {
-                    await load();
-                    Alert.alert('Shared', 'View + Download');
-                  }
+                    });
+                    if (!r.ok) Alert.alert(r.message);
+                    else await load();
+                  },
                 },
-              },
-              {
-                text: 'Edit (includes download)',
-                onPress: async () => {
-                  const result = await shareDocumentWithUser(
-                    documentId,
-                    m.user_id,
-                    {
-                      can_view: true,
-                      can_download: true,
-                      can_edit: true,
-                    }
-                  );
-                  if (!result.ok) Alert.alert('Share failed', result.message);
-                  else {
-                    await load();
-                    Alert.alert('Shared', 'Edit access granted');
-                  }
-                },
-              },
-              { text: 'Cancel', style: 'cancel' },
-            ]);
-          },
-        };
-      });
-
-      Alert.alert('Share with family member', 'Choose member', [
-        ...memberButtons,
+                { text: 'Cancel', style: 'cancel' },
+              ]);
+            },
+          };
+        });
+      Alert.alert('Share', 'Choose member', [
+        ...buttons,
         { text: 'Cancel', style: 'cancel' },
       ]);
     })();
   };
 
-  const onRevoke = (share: ShareRow) => {
-    Alert.alert(
-      'Stop sharing?',
-      `Remove access for ${share.full_name || share.email || 'this member'}?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Revoke',
-          style: 'destructive',
-          onPress: async () => {
-            const result = await revokeShare(share.id);
-            if (!result.ok) Alert.alert('Error', result.message);
-            else await load();
-          },
-        },
-      ]
-    );
-  };
-
   const onDelete = () => {
     if (!doc) return;
     if (isOwner) {
-      Alert.alert('Remove document?', doc.title, [
+      Alert.alert('Remove?', doc.title, [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Remove',
           style: 'destructive',
           onPress: async () => {
-            const result = await softDeleteDocument(doc.id);
-            if (!result.ok) Alert.alert('Error', result.message);
+            const r = await softDeleteDocument(doc.id);
+            if (!r.ok) Alert.alert(r.message);
             else onDeleted();
           },
         },
       ]);
     } else {
-      Alert.alert('Remove from your vault?', 'The owner keeps their copy.', [
+      Alert.alert('Remove from your vault?', '', [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Remove for me',
+          text: 'Remove',
           style: 'destructive',
           onPress: async () => {
-            const result = await removeSharedDocFromMyVault(doc.id);
-            if (!result.ok) Alert.alert('Error', result.message);
+            const r = await removeSharedDocFromMyVault(doc.id);
+            if (!r.ok) Alert.alert(r.message);
             else onDeleted();
           },
         },
@@ -356,9 +299,9 @@ export default function DocumentDetailScreen({
   if (!doc) {
     return (
       <View style={styles.center}>
-        <Text style={styles.missing}>Document not found</Text>
+        <Text>Not found</Text>
         <Pressable onPress={onBack}>
-          <Text style={styles.backLink}>← Back</Text>
+          <Text style={styles.back}>← Back</Text>
         </Pressable>
       </View>
     );
@@ -367,41 +310,28 @@ export default function DocumentDetailScreen({
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.pad}>
       <Pressable onPress={onBack}>
-        <Text style={styles.backLink}>← Vault</Text>
+        <Text style={styles.back}>← Vault</Text>
       </Pressable>
-
       <Text style={styles.title}>{doc.title}</Text>
       <Text style={styles.meta}>
         {doc.doc_type}
         {doc.issuer ? ` · ${doc.issuer}` : ''}
       </Text>
       <Text style={styles.status}>
-        {isOwner ? 'You own this document' : 'Shared with you'}
+        {isOwner ? 'You own this' : 'Shared with you'}
       </Text>
       {!!formatUpdatedAt(doc.updated_at || doc.created_at) && (
         <Text style={styles.updated}>
-          Last updated: {formatUpdatedAt(doc.updated_at || doc.created_at)}
+          Updated {formatUpdatedAt(doc.updated_at || doc.created_at)}
         </Text>
       )}
 
       {!isOwner && myPerm && (
         <View style={styles.card}>
-          <Text style={styles.cardLabel}>Shared by</Text>
-          <Text style={styles.cardValue}>
-            {myPerm.full_name || myPerm.email || 'Family member'}
-          </Text>
-          <Text style={styles.cardLabel}>Your access</Text>
-          <Text style={styles.cardValue}>{permissionLabel(myPerm)}</Text>
-          <Pressable
-            style={[styles.secondaryBtn, { marginTop: 12 }]}
-            onPress={onOpen}
-          >
-            <Text style={styles.secondaryBtnText}>
-              {!doc.file_path
-                ? 'No file attached'
-                : myPerm.can_download
-                ? 'Open / Download file'
-                : 'View only — download blocked'}
+          <Text style={styles.label}>Access: {permissionLabel(myPerm)}</Text>
+          <Pressable style={styles.secondary} onPress={onOpen}>
+            <Text style={styles.secondaryText}>
+              {myPerm.can_download ? 'Open file' : 'View only'}
             </Text>
           </Pressable>
         </View>
@@ -409,48 +339,14 @@ export default function DocumentDetailScreen({
 
       {!!doc.expiry_date && (
         <View style={styles.card}>
-          <Text style={styles.cardLabel}>Expiry</Text>
-          <Text style={styles.cardValue}>
-            {formatExpiryLabel(doc.expiry_date)} ({doc.expiry_date})
-          </Text>
-        </View>
-      )}
-
-      <View style={styles.card}>
-        <Text style={styles.cardLabel}>File</Text>
-        <Text style={styles.cardValue}>
-          {doc.file_path ? 'File attached' : 'No file yet'}
-        </Text>
-      </View>
-
-      {isOwner && (
-        <View style={styles.card}>
-          <Text style={styles.cardLabel}>Shared with</Text>
-          {shares.length === 0 ? (
-            <Text style={styles.help}>Not shared with anyone yet.</Text>
-          ) : (
-            shares.map((s) => (
-              <View key={s.id} style={styles.shareRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.cardValue}>
-                    {s.full_name || s.email || s.user_id.slice(0, 8)}
-                  </Text>
-                  <Text style={styles.help}>{permissionLabel(s)}</Text>
-                </View>
-                <Pressable onPress={() => onRevoke(s)}>
-                  <Text style={styles.revoke}>Revoke</Text>
-                </Pressable>
-              </View>
-            ))
-          )}
+          <Text style={styles.label}>Expiry</Text>
+          <Text>{formatExpiryLabel(doc.expiry_date)}</Text>
         </View>
       )}
 
       {canEdit && (
         <View style={styles.card}>
-          <Text style={styles.cardLabel}>
-            {isOwner ? 'Confirm details' : 'Edit details'}
-          </Text>
+          <Text style={styles.label}>Details</Text>
           <TextInput
             style={styles.input}
             value={title}
@@ -465,44 +361,64 @@ export default function DocumentDetailScreen({
             placeholder="Issuer"
             placeholderTextColor="#8A8A8A"
           />
-          <ExpiryDateField value={expiryDate} onChange={setExpiryDate} />
+          <TextInput
+            style={styles.input}
+            value={expiryDate}
+            onChangeText={setExpiryDate}
+            placeholder="Expiry YYYY-MM-DD"
+            placeholderTextColor="#8A8A8A"
+          />
           <Pressable
-            style={[styles.primaryBtn, busy && { opacity: 0.6 }]}
-            onPress={onConfirm}
+            style={[styles.primary, busy && { opacity: 0.6 }]}
+            onPress={onSave}
             disabled={busy}
           >
-            <Text style={styles.primaryBtnText}>Save details</Text>
+            <Text style={styles.primaryText}>Save</Text>
           </Pressable>
         </View>
       )}
 
-      {isOwner && (
-        <Pressable style={styles.secondaryBtn} onPress={onShare}>
-          <Text style={styles.secondaryBtnText}>Share with family</Text>
-        </Pressable>
+      {isOwner && shares.length > 0 && (
+        <View style={styles.card}>
+          <Text style={styles.label}>Shared with</Text>
+          {shares.map((s) => (
+            <View key={s.id} style={styles.shareRow}>
+              <Text style={{ flex: 1 }}>
+                {s.full_name || s.email || 'Member'}
+              </Text>
+              <Pressable
+                onPress={async () => {
+                  await revokeShare(s.id);
+                  load();
+                }}
+              >
+                <Text style={styles.delete}>Revoke</Text>
+              </Pressable>
+            </View>
+          ))}
+        </View>
       )}
 
       {isOwner && (
-        <Pressable
-          style={[styles.secondaryBtn, busy && { opacity: 0.6 }]}
-          onPress={onAttach}
-          disabled={busy}
-        >
-          <Text style={styles.secondaryBtnText}>
+        <Pressable style={styles.secondary} onPress={onShare}>
+          <Text style={styles.secondaryText}>Share</Text>
+        </Pressable>
+      )}
+      {isOwner && (
+        <Pressable style={styles.secondary} onPress={onAttach}>
+          <Text style={styles.secondaryText}>
             {doc.file_path ? 'Replace file' : 'Attach file'}
           </Text>
         </Pressable>
       )}
-
       {isOwner && !!doc.file_path && (
-        <Pressable style={styles.secondaryBtn} onPress={onOpen}>
-          <Text style={styles.secondaryBtnText}>Open file</Text>
+        <Pressable style={styles.secondary} onPress={onOpen}>
+          <Text style={styles.secondaryText}>Open file</Text>
         </Pressable>
       )}
-
-      <Pressable style={styles.dangerBtn} onPress={onDelete}>
-        <Text style={styles.dangerBtnText}>
-          {isOwner ? 'Remove document' : 'Remove from my vault'}
+      <Pressable style={styles.danger} onPress={onDelete}>
+        <Text style={styles.delete}>
+          {isOwner ? 'Remove document' : 'Remove for me'}
         </Text>
       </Pressable>
     </ScrollView>
@@ -511,28 +427,18 @@ export default function DocumentDetailScreen({
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F7F7F5' },
-  pad: { paddingHorizontal: 24, paddingTop: 56, paddingBottom: 40 },
+  pad: { paddingHorizontal: 24, paddingTop: 52, paddingBottom: 40 },
   center: {
     flex: 1,
-    backgroundColor: '#F7F7F5',
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: '#F7F7F5',
   },
-  backLink: { color: '#1A5F9E', fontSize: 16, marginBottom: 12 },
-  title: { fontSize: 28, fontWeight: '700', color: '#152447' },
+  back: { color: '#1A5F9E', fontSize: 16, marginBottom: 12 },
+  title: { fontSize: 26, fontWeight: '700', color: '#152447' },
   meta: { fontSize: 15, color: '#5C5C5C', marginTop: 4 },
-  status: {
-    fontSize: 13,
-    color: '#1F6F54',
-    fontWeight: '600',
-    marginTop: 6,
-  },
-  updated: {
-    fontSize: 12,
-    color: '#8A8A8A',
-    marginBottom: 12,
-    marginTop: 4,
-  },
+  status: { fontSize: 13, color: '#1F6F54', fontWeight: '600', marginTop: 6 },
+  updated: { fontSize: 12, color: '#8A8A8A', marginBottom: 12, marginTop: 4 },
   card: {
     backgroundColor: '#fff',
     borderRadius: 16,
@@ -541,24 +447,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E8E8E8',
   },
-  cardLabel: {
+  label: {
     fontSize: 13,
     fontWeight: '600',
     color: '#5C5C5C',
-    marginBottom: 4,
-    marginTop: 6,
+    marginBottom: 8,
   },
-  cardValue: { fontSize: 16, color: '#152447' },
-  help: { fontSize: 13, color: '#5C5C5C', marginBottom: 4 },
-  shareRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 8,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#F0F0F0',
-  },
-  revoke: { color: '#A96A2A', fontWeight: '600' },
   input: {
     borderWidth: 1,
     borderColor: '#E0E0E0',
@@ -569,15 +463,15 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#152447',
   },
-  primaryBtn: {
-    marginTop: 8,
+  primary: {
     backgroundColor: '#AD8438',
     borderRadius: 12,
     paddingVertical: 14,
     alignItems: 'center',
+    marginTop: 4,
   },
-  primaryBtnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  secondaryBtn: {
+  primaryText: { color: '#fff', fontWeight: '700', fontSize: 16 },
+  secondary: {
     marginTop: 12,
     borderRadius: 12,
     paddingVertical: 14,
@@ -585,8 +479,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#AD8438',
   },
-  secondaryBtnText: { color: '#AD8438', fontSize: 16, fontWeight: '600' },
-  dangerBtn: { marginTop: 24, alignItems: 'center', padding: 12 },
-  dangerBtnText: { color: '#A96A2A', fontSize: 16, fontWeight: '600' },
-  missing: { fontSize: 16, color: '#5C5C5C', marginBottom: 12 },
+  secondaryText: { color: '#AD8438', fontWeight: '600', fontSize: 16 },
+  shareRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  danger: { marginTop: 24, alignItems: 'center', padding: 12 },
+  delete: { color: '#A96A2A', fontWeight: '600' },
 });

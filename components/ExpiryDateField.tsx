@@ -1,66 +1,72 @@
-import { useState } from 'react';
-import { View, Text, Pressable, StyleSheet, Platform } from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, TouchableOpacity, StyleSheet, Platform } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
+import { Colors, Radius } from '../constants/theme';
 
-type Props = {
-  value: string; // YYYY-MM-DD or ''
-  onChange: (yyyyMmDd: string) => void;
-};
+export default function ExpiryDateField({
+  value,
+  onChange,
+  label = 'Expiry Date',
+}: {
+  value?: string | null;
+  onChange: (isoDate: string | null) => void;
+  label?: string;
+}) {
+  const [show, setShow] = useState(false);
+  const date = value ? new Date(value) : new Date();
 
-function toYmd(d: Date) {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-export default function ExpiryDateField({ value, onChange }: Props) {
-  const [open, setOpen] = useState(false);
-  const date = value ? new Date(value + 'T12:00:00') : new Date();
+  const handleChange = (event: any, selected?: Date) => {
+    if (Platform.OS === 'android') {
+      setShow(false);
+      if (event?.type === 'dismissed') return;
+    }
+    if (selected) {
+      onChange(selected.toISOString().slice(0, 10));
+    }
+  };
 
   return (
-    <View style={styles.wrap}>
-      <Text style={styles.label}>Expiry date</Text>
-      <Pressable style={styles.box} onPress={() => setOpen(true)}>
-        <Text style={styles.text}>{value || 'Tap to choose date'}</Text>
-      </Pressable>
-      {value ? (
-        <Pressable onPress={() => onChange('')}>
-          <Text style={styles.clear}>Clear date</Text>
-        </Pressable>
-      ) : null}
-      {open && (
+    <View>
+      <TouchableOpacity style={styles.field} onPress={() => setShow(true)}>
+        <Text style={styles.label}>{label}</Text>
+        <Text style={styles.value}>
+          {value
+            ? new Date(value).toLocaleDateString('en-IN', {
+                day: 'numeric',
+                month: 'short',
+                year: 'numeric',
+              })
+            : 'Tap to set'}
+        </Text>
+      </TouchableOpacity>
+      {show && (
         <DateTimePicker
-          value={date}
+          value={Number.isNaN(date.getTime()) ? new Date() : date}
           mode="date"
           display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={(_e, selected) => {
-            setOpen(Platform.OS === 'ios');
-            if (selected) onChange(toYmd(selected));
-            if (Platform.OS === 'android') setOpen(false);
-          }}
+          onChange={handleChange}
         />
+      )}
+      {Platform.OS === 'ios' && show && (
+        <TouchableOpacity style={styles.doneBtn} onPress={() => setShow(false)}>
+          <Text style={styles.doneText}>Done</Text>
+        </TouchableOpacity>
       )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { marginBottom: 8 },
-  label: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#5C5C5C',
-    marginBottom: 4,
-  },
-  box: {
+  field: {
+    backgroundColor: Colors.surface,
     borderWidth: 1,
-    borderColor: '#E0E0E0',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 14,
-    backgroundColor: '#fff',
+    borderColor: Colors.border,
+    borderRadius: Radius.md,
+    padding: 16,
+    marginVertical: 8,
   },
-  text: { fontSize: 16, color: '#152447' },
-  clear: { marginTop: 6, color: '#1A5F9E', fontSize: 13 },
+  label: { fontSize: 12, color: Colors.muted, marginBottom: 4 },
+  value: { fontSize: 16, color: Colors.ink, fontWeight: '500' },
+  doneBtn: { alignSelf: 'flex-end', paddingHorizontal: 16, paddingVertical: 8 },
+  doneText: { color: Colors.gold, fontWeight: '600', fontSize: 15 },
 });

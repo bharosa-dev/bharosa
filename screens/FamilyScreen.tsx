@@ -19,11 +19,7 @@ import {
   FamilyMember,
 } from '../lib/family';
 
-type MemberRow = {
-  id: string;
-  family_id: string;
-  user_id: string;
-  role: string;
+type MemberRow = FamilyMember & {
   full_name: string | null;
   email: string | null;
 };
@@ -42,35 +38,29 @@ export default function FamilyScreen({ onBack }: Props) {
     setLoading(true);
     const f = await getMyFamily();
     setFamily(f);
-
     if (f) {
       const m = await listFamilyMembers(f.id);
       const ids = m.map((x) => x.user_id);
-      let profiles: { id: string; full_name: string | null; email: string | null }[] = [];
-
-      if (ids.length > 0) {
+      let profiles: { id: string; full_name: string | null; email: string | null }[] =
+        [];
+      if (ids.length) {
         const { data } = await supabase
           .from('profiles')
           .select('id, full_name, email')
           .in('id', ids);
         profiles = data ?? [];
       }
-
-      const merged: MemberRow[] = m.map((row) => {
-        const p = profiles.find((x) => x.id === row.user_id);
-        return {
-          id: row.id,
-          family_id: row.family_id,
-          user_id: row.user_id,
-          role: row.role,
-          full_name: p?.full_name ?? null,
-          email: p?.email ?? null,
-        };
-      });
-      setMembers(merged);
-    } else {
-      setMembers([]);
-    }
+      setMembers(
+        m.map((row) => {
+          const p = profiles.find((x) => x.id === row.user_id);
+          return {
+            ...row,
+            full_name: p?.full_name ?? null,
+            email: p?.email ?? null,
+          };
+        })
+      );
+    } else setMembers([]);
     setLoading(false);
   };
 
@@ -79,32 +69,24 @@ export default function FamilyScreen({ onBack }: Props) {
   }, []);
 
   const onCreate = async () => {
-    if (!familyName.trim()) {
-      Alert.alert('Enter a family name');
-      return;
-    }
+    if (!familyName.trim()) return;
     setBusy(true);
-    const result = await createFamily(familyName.trim());
+    const r = await createFamily(familyName.trim());
     setBusy(false);
-    if (!result.ok) {
-      Alert.alert('Could not create', result.message);
-      return;
-    }
-    await load();
+    if (!r.ok) Alert.alert('Error', r.message);
+    else await load();
   };
 
   const onInvite = async () => {
     if (!family) return;
     setBusy(true);
-    const result = await addFamilyMemberByEmail(family.id, inviteEmail);
+    const r = await addFamilyMemberByEmail(family.id, inviteEmail);
     setBusy(false);
-    if (!result.ok) {
-      Alert.alert('Invite failed', result.message);
-      return;
+    if (!r.ok) Alert.alert('Invite failed', r.message);
+    else {
+      setInviteEmail('');
+      await load();
     }
-    setInviteEmail('');
-    await load();
-    Alert.alert('Added', 'Member added. Share documents from document detail.');
   };
 
   if (loading) {
@@ -124,7 +106,7 @@ export default function FamilyScreen({ onBack }: Props) {
 
       {!family ? (
         <View style={styles.card}>
-          <Text style={styles.label}>Create your family</Text>
+          <Text style={styles.label}>Create family</Text>
           <TextInput
             style={styles.input}
             value={familyName}
@@ -133,11 +115,11 @@ export default function FamilyScreen({ onBack }: Props) {
             placeholderTextColor="#8A8A8A"
           />
           <Pressable
-            style={[styles.primaryBtn, busy && { opacity: 0.6 }]}
+            style={[styles.primary, busy && { opacity: 0.6 }]}
             onPress={onCreate}
             disabled={busy}
           >
-            <Text style={styles.primaryBtnText}>Create family</Text>
+            <Text style={styles.primaryText}>Create</Text>
           </Pressable>
         </View>
       ) : (
@@ -145,7 +127,7 @@ export default function FamilyScreen({ onBack }: Props) {
           <View style={styles.card}>
             <Text style={styles.label}>{family.name}</Text>
             <Text style={styles.help}>
-              Other person must sign up in Bharosa first. Then add their email here.
+              Other person must sign up in Bharosa first, then add their email.
             </Text>
             <TextInput
               style={styles.input}
@@ -157,28 +139,23 @@ export default function FamilyScreen({ onBack }: Props) {
               placeholderTextColor="#8A8A8A"
             />
             <Pressable
-              style={[styles.primaryBtn, busy && { opacity: 0.6 }]}
+              style={[styles.primary, busy && { opacity: 0.6 }]}
               onPress={onInvite}
               disabled={busy}
             >
-              <Text style={styles.primaryBtnText}>Add member</Text>
+              <Text style={styles.primaryText}>Add member</Text>
             </Pressable>
           </View>
-
-          <Text style={styles.section}>Members</Text>
           <FlatList
             data={members}
             keyExtractor={(m) => m.id}
-            ListEmptyComponent={
-              <Text style={styles.help}>No members yet.</Text>
-            }
             renderItem={({ item }) => (
               <View style={styles.row}>
                 <Text style={styles.rowTitle}>
                   {item.full_name || item.email || 'Member'}
                 </Text>
                 <Text style={styles.rowMeta}>
-                  {item.email || 'No email on profile'} · {item.role}
+                  {item.email || ''} · {item.role}
                 </Text>
               </View>
             )}
@@ -223,7 +200,7 @@ const styles = StyleSheet.create({
     color: '#152447',
     marginBottom: 8,
   },
-  help: { fontSize: 13, color: '#5C5C5C', marginBottom: 10, lineHeight: 18 },
+  help: { fontSize: 13, color: '#5C5C5C', marginBottom: 10 },
   input: {
     borderWidth: 1,
     borderColor: '#E0E0E0',
@@ -234,19 +211,13 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#152447',
   },
-  primaryBtn: {
+  primary: {
     backgroundColor: '#AD8438',
     borderRadius: 12,
     paddingVertical: 14,
     alignItems: 'center',
   },
-  primaryBtnText: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  section: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#152447',
-    marginBottom: 8,
-  },
+  primaryText: { color: '#fff', fontWeight: '700', fontSize: 16 },
   row: {
     backgroundColor: '#fff',
     borderRadius: 12,

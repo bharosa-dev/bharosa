@@ -1,203 +1,180 @@
-import React, { useEffect, useState, Component, ErrorInfo, ReactNode } from 'react';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
-import {
-  View, Text, StyleSheet, ActivityIndicator, StatusBar, LogBox, TouchableOpacity,
-} from 'react-native';
-import { hasSupabaseConfig, getConfigError, supabase } from './lib/supabase';
-import { Colors } from './constants/theme';
+import { useEffect, useState } from 'react';
+import { View, Text, StyleSheet, ActivityIndicator, Alert } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { supabase } from './lib/supabase';
 import LoginScreen from './screens/LoginScreen';
+import HomeScreen from './screens/HomeScreen';
+import VaultScreen from './screens/VaultScreen';
+import DocumentDetailScreen from './screens/DocumentDetailScreen';
+import FamilyScreen from './screens/FamilyScreen';
+import MedicineScreen from './screens/MedicineScreen';
+import TabBar from './components/TabBar';
+import { ensureMyProfile, Profile } from './lib/profile';
+import { DocumentRow } from './lib/documents';
+import { clearDocumentCache } from './lib/cache';
 
-try {
-  LogBox.ignoreLogs([
-    'expo-notifications',
-    'Push notifications',
-    'Constants.installationId',
-    'newArchEnabled',
-  ]);
-} catch {}
+type Screen = 'home' | 'vault' | 'family' | 'detail' | 'medicines';
 
-type EBProps = { children: ReactNode };
-type EBState = { error: Error | null; key: number };
+export default function App() {
+  const [loading, setLoading] = useState(true);
+  const [session, setSession] = useState(false);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [screen, setScreen] = useState<Screen>('home');
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [preloadedDoc, setPreloadedDoc] = useState<DocumentRow | null>(null);
 
-class ErrorBoundary extends Component<EBProps, EBState> {
-  state: EBState = { error: null, key: 0 };
-  static getDerivedStateFromError(error: Error) {
-    return { error };
-  }
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.log('App crash', error?.message, info?.componentStack);
-  }
-  render() {
-    if (this.state.error) {
-      return (
-        <View style={styles.center}>
-          <Text style={styles.title}>Bharosa hit an error</Text>
-          <Text style={styles.msg}>{String(this.state.error.message || this.state.error)}</Text>
-          <Text style={styles.hint}>This screen means a JS crash was caught (app should not close).</Text>
-          <TouchableOpacity
-            style={styles.btn}
-            onPress={() => this.setState({ error: null, key: this.state.key + 1 })}
-          >
-            <Text style={styles.btnText}>Try again</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.btn, { backgroundColor: Colors.ink, marginTop: 10 }]}
-            onPress={async () => {
-              try { await supabase.auth.signOut(); } catch {}
-              this.setState({ error: null, key: this.state.key + 1 });
-            }}
-          >
-            <Text style={styles.btnText}>Sign out</Text>
-          </TouchableOpacity>
-        </View>
-      );
+  const loadSessionAndProfile = async () => {
+    const { data } = await supabase.auth.getSession();
+    const hasSession = !!data.session;
+    setSession(hasSession);
+    if (hasSession) {
+      const p = await ensureMyProfile();
+      setProfile(p);
+    } else {
+      setProfile(null);
+      setScreen('home');
+      setSelectedDocId(null);
+      setPreloadedDoc(null);
     }
-    return <React.Fragment key={this.state.key}>{this.props.children}</React.Fragment>;
-  }
-}
-
-function BootShell() {
-  const [ready, setReady] = useState(false);
-  const [session, setSession] = useState<any>(null);
-  const [cfgErr] = useState<string | null>(getConfigError());
-  const [Main, setMain] = useState<React.ComponentType<{ session: any }> | null>(null);
-  const [mainErr, setMainErr] = useState<string | null>(null);
+    setLoading(false);
+  };
 
   useEffect(() => {
-    let cancelled = false;
-
-    (async () => {
-      try {
-        if (!hasSupabaseConfig) {
-          setReady(true);
-          return;
+    loadSessionAndProfile();
+    const { data: listener } = supabase.auth.onAuthStateChange(
+      async (_event, s) => {
+        const hasSession = !!s;
+        setSession(hasSession);
+        if (hasSession) {
+          const p = await ensureMyProfile();
+          setProfile(p);
+        } else {
+          setProfile(null);
+          setScreen('home');
+          setSelectedDocId(null);
+          setPreloadedDoc(null);
         }
-        // Timeout so boot never hangs
-        const result = await Promise.race([
-          supabase.auth.getSession(),
-          new Promise<any>((resolve) =>
-            setTimeout(() => resolve({ data: { session: null } }), 3500)
-          ),
-        ]);
-        if (!cancelled) setSession(result?.data?.session ?? null);
-      } catch (e) {
-        console.log('boot session', e);
-      } finally {
-        if (!cancelled) setReady(true);
       }
-    })();
-
-    const hard = setTimeout(() => {
-      if (!cancelled) setReady(true);
-    }, 4500);
-
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => {
-      setSession(s);
-    });
-
-    return () => {
-      cancelled = true;
-      clearTimeout(hard);
-      sub.subscription.unsubscribe();
-    };
+    );
+    return () => listener.subscription.unsubscribe();
   }, []);
 
-  // Load AppMain only after we have a session — avoids React.lazy native issues
-  useEffect(() => {
-    if (!session) {
-      setMain(null);
-      setMainErr(null);
+  const signOut = async () => {
+    await clearDocumentCache();
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      Alert.alert('Sign out failed', error.message);
       return;
     }
-    let cancelled = false;
-    (async () => {
-      try {
-        const mod = await import('./AppMain');
-        if (!cancelled) setMain(() => mod.default);
-      } catch (e: any) {
-        console.log('AppMain import failed', e);
-        if (!cancelled) setMainErr(e?.message || String(e));
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [session?.user?.id]);
+    setSession(false);
+    setProfile(null);
+    setScreen('home');
+  };
 
-  if (!ready) {
+  if (loading) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator color={Colors.gold} size="large" />
-        <Text style={styles.hint}>Starting Bharosa…</Text>
-      </View>
-    );
-  }
-
-  if (cfgErr && !hasSupabaseConfig) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.title}>Configuration needed</Text>
-        <Text style={styles.msg}>{cfgErr}</Text>
+        <ActivityIndicator size="large" color="#AD8438" />
+        <Text style={styles.hint}>Bharosa</Text>
       </View>
     );
   }
 
   if (!session) {
-    return <LoginScreen />;
-  }
-
-  if (mainErr) {
     return (
-      <View style={styles.center}>
-        <Text style={styles.title}>Could not load app</Text>
-        <Text style={styles.msg}>{mainErr}</Text>
-        <TouchableOpacity style={styles.btn} onPress={() => supabase.auth.signOut()}>
-          <Text style={styles.btnText}>Sign out</Text>
-        </TouchableOpacity>
-      </View>
+      <>
+        <StatusBar style="dark" />
+        <LoginScreen onLoggedIn={() => loadSessionAndProfile()} />
+      </>
     );
   }
 
-  if (!Main) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator color={Colors.gold} size="large" />
-        <Text style={styles.hint}>Opening your vault…</Text>
-      </View>
-    );
-  }
+  const showTabs =
+    screen === 'home' || screen === 'vault' || screen === 'family';
 
-  return <Main session={session} />;
-}
-
-export default function App() {
   return (
-    <SafeAreaProvider>
-      <ErrorBoundary>
-        <StatusBar barStyle="dark-content" backgroundColor="#FAF8F5" />
-        <BootShell />
-      </ErrorBoundary>
-    </SafeAreaProvider>
+    <View style={styles.root}>
+      <StatusBar style="dark" />
+      <View style={styles.body}>
+        {screen === 'home' && (
+          <HomeScreen
+            profile={profile}
+            onSignOut={signOut}
+            onOpenVault={() => setScreen('vault')}
+            onOpenMedicines={() => setScreen('medicines')}
+            onOpenDocument={(id, doc) => {
+              setSelectedDocId(id);
+              setPreloadedDoc(doc ?? null);
+              setScreen('detail');
+            }}
+          />
+        )}
+        {screen === 'vault' && (
+          <VaultScreen
+            onBack={() => setScreen('home')}
+            onOpenDocument={(id, doc) => {
+              setSelectedDocId(id);
+              setPreloadedDoc(doc);
+              setScreen('detail');
+            }}
+          />
+        )}
+        {screen === 'family' && (
+          <FamilyScreen onBack={() => setScreen('home')} />
+        )}
+        {screen === 'medicines' && (
+          <MedicineScreen onBack={() => setScreen('home')} />
+        )}
+        {screen === 'detail' && selectedDocId && (
+          <DocumentDetailScreen
+            documentId={selectedDocId}
+            initialDoc={preloadedDoc}
+            onBack={() => {
+              setSelectedDocId(null);
+              setPreloadedDoc(null);
+              setScreen('vault');
+            }}
+            onDeleted={() => {
+              setSelectedDocId(null);
+              setPreloadedDoc(null);
+              setScreen('vault');
+            }}
+          />
+        )}
+      </View>
+      {showTabs && (
+        <TabBar
+          active={
+            screen === 'vault'
+              ? 'vault'
+              : screen === 'family'
+              ? 'family'
+              : 'home'
+          }
+          onChange={(tab) => {
+            setSelectedDocId(null);
+            setPreloadedDoc(null);
+            setScreen(tab);
+          }}
+        />
+      )}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#F7F7F5' },
+  body: { flex: 1 },
   center: {
     flex: 1,
-    backgroundColor: '#FAF8F5',
+    backgroundColor: '#F7F7F5',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 24,
   },
-  title: { fontSize: 18, fontWeight: '800', color: '#1A2744', textAlign: 'center' },
-  msg: { marginTop: 10, color: '#C0392B', textAlign: 'center', fontWeight: '600' },
-  hint: { marginTop: 12, color: '#666', textAlign: 'center', fontSize: 13, lineHeight: 20 },
-  btn: {
-    marginTop: 16,
-    backgroundColor: Colors.gold,
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 12,
+  hint: {
+    marginTop: 12,
+    fontSize: 18,
+    color: '#152447',
+    fontWeight: '700',
   },
-  btnText: { color: '#fff', fontWeight: '800' },
 });

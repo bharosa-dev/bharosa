@@ -25,14 +25,12 @@ export async function listSharesForDocument(
     .eq('document_id', documentId)
     .is('revoked_at', null);
 
-  if (error) {
-    console.log('listSharesForDocument', error.message);
-    return [];
-  }
-
+  if (error) return [];
   const rows = data ?? [];
   const ids = Array.from(
-    new Set(rows.flatMap((r) => [r.user_id, r.granted_by].filter(Boolean) as string[]))
+    new Set(
+      rows.flatMap((r) => [r.user_id, r.granted_by].filter(Boolean) as string[])
+    )
   );
 
   let profiles: { id: string; full_name: string | null; email: string | null }[] =
@@ -132,27 +130,21 @@ export function permissionLabel(p: {
   if (p.can_download) parts.push('Download');
   return parts.length ? parts.join(' · ') : 'No access';
 }
-/** Document ids owned by me that have at least one active share */
+
 export async function listMySharedOutDocumentIds(
-    myUserId: string,
-    documentIds: string[]
-  ): Promise<Set<string>> {
-    const result = new Set<string>();
-    if (!documentIds.length) return result;
-  
-    const { data, error } = await supabase
-      .from('document_permissions')
-      .select('document_id')
-      .in('document_id', documentIds)
-      .is('revoked_at', null);
-  
-    if (error) {
-      console.log('listMySharedOutDocumentIds', error.message);
-      return result;
-    }
-  
-    for (const row of data ?? []) {
-      result.add(row.document_id);
-    }
-    return result;
-  }
+  _myUserId: string,
+  documentIds: string[]
+): Promise<Set<string>> {
+  const result = new Set<string>();
+  if (!documentIds.length) return result;
+
+  const { data, error } = await supabase
+    .from('document_permissions')
+    .select('document_id')
+    .in('document_id', documentIds)
+    .is('revoked_at', null);
+
+  if (error) return result;
+  for (const row of data ?? []) result.add(row.document_id);
+  return result;
+}

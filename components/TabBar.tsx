@@ -1,48 +1,33 @@
-import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { Colors } from '../constants/theme';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
 
 type Tab = 'home' | 'vault' | 'family';
 
-const TABS: {
-  key: Tab;
-  label: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  iconActive: keyof typeof Ionicons.glyphMap;
-}[] = [
-  { key: 'home', label: 'Home', icon: 'home-outline', iconActive: 'home' },
-  { key: 'vault', label: 'Vault', icon: 'lock-closed-outline', iconActive: 'lock-closed' },
-  { key: 'family', label: 'Family', icon: 'people-outline', iconActive: 'people' },
-];
-
-export default function TabBar({
-  active,
-  onChange,
-}: {
+type Props = {
   active: Tab;
-  onChange: (t: Tab) => void;
-}) {
+  onChange: (tab: Tab) => void;
+};
+
+export default function TabBar({ active, onChange }: Props) {
+  const items: { key: Tab; label: string }[] = [
+    { key: 'home', label: 'Home' },
+    { key: 'vault', label: 'Vault' },
+    { key: 'family', label: 'Family' },
+  ];
+
   return (
     <View style={styles.bar}>
-      {TABS.map((item) => {
+      {items.map((item) => {
         const isActive = active === item.key;
         return (
-          <TouchableOpacity
+          <Pressable
             key={item.key}
             style={styles.item}
             onPress={() => onChange(item.key)}
-            activeOpacity={0.7}
           >
-            <Ionicons
-              name={isActive ? item.iconActive : item.icon}
-              size={24}
-              color={isActive ? Colors.ink : Colors.muted}
-            />
             <Text style={[styles.label, isActive && styles.labelActive]}>
               {item.label}
             </Text>
-          </TouchableOpacity>
+          </Pressable>
         );
       })}
     </View>
@@ -52,25 +37,13 @@ export default function TabBar({
 const styles = StyleSheet.create({
   bar: {
     flexDirection: 'row',
-    backgroundColor: Colors.surface,
     borderTopWidth: 1,
-    borderTopColor: Colors.border,
+    borderTopColor: '#E8E8E8',
+    backgroundColor: '#FFFFFF',
     paddingBottom: 10,
     paddingTop: 8,
   },
-  item: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 4,
-  },
-  label: {
-    fontSize: 11,
-    color: Colors.muted,
-    fontWeight: '500',
-    marginTop: 3,
-  },
-  labelActive: {
-    color: Colors.ink,
-    fontWeight: '700',
-  },
+  item: { flex: 1, alignItems: 'center', paddingVertical: 8 },
+  label: { fontSize: 14, color: '#5C5C5C', fontWeight: '600' },
+  labelActive: { color: '#AD8438', fontWeight: '700' },
 });

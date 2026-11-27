@@ -1,103 +1,52 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Pressable,
-  SectionList,
+  FlatList,
   TextInput,
   Alert,
   ActivityIndicator,
   RefreshControl,
-  Modal,
-  ScrollView,
 } from 'react-native';
 import { supabase } from '../lib/supabase';
 import {
+  listMyDocumentsCached,
   listMyDocuments,
-  createDocument,
-  updateDocument,
   softDeleteDocument,
   formatExpiryLabel,
+  quickAddWithPhoto,
   DocumentRow,
 } from '../lib/documents';
 import {
   removeSharedDocFromMyVault,
   listMySharedOutDocumentIds,
 } from '../lib/sharing';
-import DocTypePicker from '../components/DocTypePicker';
-import ExpiryDateField from '../components/ExpiryDateField';
+import { filterDocumentsBySearch } from '../lib/search';
 
 type Props = {
   onBack: () => void;
   onOpenDocument: (id: string, doc: DocumentRow) => void;
 };
 
-const FILTERS = [
-  { key: 'all', label: 'All' },
-  { key: 'insurance', label: 'Insurance' },
-  { key: 'id', label: 'ID' },
-  { key: 'bill', label: 'Bills' },
-  { key: 'health', label: 'Health' },
-  { key: 'other', label: 'Other' },
-] as const;
-
-type FilterKey = (typeof FILTERS)[number]['key'];
-
-function matchesFilter(doc: DocumentRow, filter: FilterKey): boolean {
-  if (filter === 'all') return true;
-  const t = (doc.doc_type || '').toLowerCase();
-  if (filter === 'insurance')
-    return t.includes('insurance') || t.includes('policy');
-  if (filter === 'id') {
-    return (
-      t.includes('id') ||
-      t.includes('aadhaar') ||
-      t.includes('aadhar') ||
-      t.includes('pan') ||
-      t.includes('passport') ||
-      t.includes('license') ||
-      t.includes('licence')
-    );
-  }
-  if (filter === 'bill')
-    return t.includes('bill') || t.includes('utility') || t.includes('invoice');
-  if (filter === 'health')
-    return t.includes('health') || t.includes('medical') || t.includes('lab');
-  if (filter === 'other') {
-    return (
-      !matchesFilter(doc, 'insurance') &&
-      !matchesFilter(doc, 'id') &&
-      !matchesFilter(doc, 'bill') &&
-      !matchesFilter(doc, 'health')
-    );
-  }
-  return true;
-}
+type SectionFilter = 'all' | 'mine' | 'shared';
 
 export default function VaultScreen({ onBack, onOpenDocument }: Props) {
   const [docs, setDocs] = useState<DocumentRow[]>([]);
   const [myUserId, setMyUserId] = useState<string | null>(null);
   const [sharedOutIds, setSharedOutIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<FilterKey>('all');
-  const [showAdd, setShowAdd] = useState(false);
+  const [sectionFilter, setSectionFilter] = useState<SectionFilter>('all');
+  const [adding, setAdding] = useState(false);
 
-  const [title, setTitle] = useState('');
-  const [docType, setDocType] = useState('other');
-  const [issuer, setIssuer] = useState('');
-  const [expiryDate, setExpiryDate] = useState('');
-  const [editDoc, setEditDoc] = useState<DocumentRow | null>(null);
-
-  const load = async () => {
-    setLoading(true);
+  const load = useCallback(async (forceNetwork = false) => {
     const { data: userData } = await supabase.auth.getUser();
     const uid = userData.user?.id ?? null;
     setMyUserId(uid);
 
-    const rows = await listMyDocuments();
+    const { docs: rows } = await listMyDocumentsCached({ forceNetwork });
     setDocs(rows);
 
     if (uid) {
@@ -105,152 +54,117 @@ export default function VaultScreen({ onBack, onOpenDocument }: Props) {
         .filter((d) => d.owner_user_id === uid)
         .map((d) => d.id);
       setSharedOutIds(await listMySharedOutDocumentIds(uid, mineIds));
-    } else {
-      setSharedOutIds(new Set());
+    }
+
+    if (!forceNetwork) {
+      const fresh = await listMyDocuments();
+      setDocs(fresh);
+      if (uid) {
+        const mineIds = fresh
+          .filter((d) => d.owner_user_id === uid)
+          .map((d) => d.id);
+        setSharedOutIds(await listMySharedOutDocumentIds(uid, mineIds));
+      }
     }
     setLoading(false);
-  };
-
-  useEffect(() => {
-    load();
   }, []);
 
   useEffect(() => {
+    load(false);
+    let t: ReturnType<typeof setTimeout> | null = null;
     const channel = supabase
-      .channel('vault-documents')
+      .channel('vault-docs-speed')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'documents' },
         () => {
-          load();
+          if (t) clearTimeout(t);
+          t = setTimeout(() => load(true), 800);
         }
       )
       .subscribe();
     return () => {
+      if (t) clearTimeout(t);
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [load]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return docs.filter((d) => {
-      if (!matchesFilter(d, filter)) return false;
-      if (!q) return true;
-      const hay = `${d.title} ${d.doc_type} ${d.issuer || ''}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [docs, query, filter]);
-
-  const sections = useMemo(() => {
-    const mine = filtered.filter(
-      (d) => myUserId && d.owner_user_id === myUserId
-    );
-    const shared = filtered.filter(
-      (d) => myUserId && d.owner_user_id !== myUserId
-    );
-    return [
-      { title: 'My documents', data: mine },
-      { title: 'Shared with me', data: shared },
-    ];
-  }, [filtered, myUserId]);
-
-  const resetForm = () => {
-    setTitle('');
-    setDocType('other');
-    setIssuer('');
-    setExpiryDate('');
-  };
-
-  const onAdd = async () => {
-    if (!title.trim()) {
-      Alert.alert('Enter a document title');
-      return;
+  const listData = useMemo(() => {
+    let rows = docs;
+    if (myUserId && sectionFilter === 'mine') {
+      rows = rows.filter((d) => d.owner_user_id === myUserId);
+    } else if (myUserId && sectionFilter === 'shared') {
+      rows = rows.filter((d) => d.owner_user_id !== myUserId);
     }
-    setSaving(true);
-    const result = await createDocument({
-      title,
-      doc_type: docType || 'other',
-      issuer,
-      expiry_date: expiryDate || undefined,
-    });
-    setSaving(false);
-    if (!result.ok) {
-      Alert.alert('Could not save', result.message);
-      return;
-    }
-    resetForm();
-    setShowAdd(false);
-    await load();
-    Alert.alert('Saved', 'Document added.');
-  };
+    rows = filterDocumentsBySearch(rows, query);
+    return rows;
+  }, [docs, query, sectionFilter, myUserId]);
 
-  const openEdit = (doc: DocumentRow) => {
-    if (myUserId && doc.owner_user_id !== myUserId) {
-      Alert.alert('Shared document', 'Only the owner can edit details.');
-      return;
-    }
-    setEditDoc(doc);
-    setTitle(doc.title);
-    setDocType(doc.doc_type || 'other');
-    setIssuer(doc.issuer || '');
-    setExpiryDate(doc.expiry_date || '');
-  };
-
-  const onSaveEdit = async () => {
-    if (!editDoc) return;
-    if (!title.trim()) {
-      Alert.alert('Enter a document title');
-      return;
-    }
-    setSaving(true);
-    const result = await updateDocument(editDoc.id, {
-      title,
-      doc_type: docType,
-      issuer,
-      expiry_date: expiryDate || null,
-    });
-    setSaving(false);
-    if (!result.ok) {
-      Alert.alert('Could not update', result.message);
-      return;
-    }
-    setEditDoc(null);
-    resetForm();
-    await load();
-  };
-
-  const onDeleteOwned = (id: string, name: string) => {
-    Alert.alert('Remove document?', name, [
-      { text: 'Cancel', style: 'cancel' },
+  const onQuickAdd = () => {
+    Alert.alert('Add document', 'Photo first — details later', [
       {
-        text: 'Remove',
-        style: 'destructive',
+        text: 'Camera',
         onPress: async () => {
-          const result = await softDeleteDocument(id);
-          if (!result.ok) Alert.alert('Error', result.message);
-          else await load();
+          setAdding(true);
+          const r = await quickAddWithPhoto('camera');
+          setAdding(false);
+          if (!r.ok) {
+            if (r.message !== 'Cancelled') Alert.alert('Error', r.message);
+            return;
+          }
+          await load(true);
+          const doc = (await listMyDocuments()).find((d) => d.id === r.id);
+          if (doc) onOpenDocument(r.id, doc);
         },
       },
+      {
+        text: 'Library',
+        onPress: async () => {
+          setAdding(true);
+          const r = await quickAddWithPhoto('library');
+          setAdding(false);
+          if (!r.ok) {
+            if (r.message !== 'Cancelled') Alert.alert('Error', r.message);
+            return;
+          }
+          await load(true);
+          const doc = (await listMyDocuments()).find((d) => d.id === r.id);
+          if (doc) onOpenDocument(r.id, doc);
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
     ]);
   };
 
-  const onRemoveShared = (id: string, name: string) => {
-    Alert.alert(
-      'Remove from your vault?',
-      `"${name}" will disappear for you only. The owner keeps their copy.`,
-      [
+  const onDelete = (item: DocumentRow) => {
+    const isShared = myUserId && item.owner_user_id !== myUserId;
+    if (isShared) {
+      Alert.alert('Remove for you only?', item.title, [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Remove for me',
+          text: 'Remove',
           style: 'destructive',
           onPress: async () => {
-            const result = await removeSharedDocFromMyVault(id);
-            if (!result.ok) Alert.alert('Error', result.message);
-            else await load();
+            const r = await removeSharedDocFromMyVault(item.id);
+            if (!r.ok) Alert.alert('Error', r.message);
+            else await load(true);
           },
         },
-      ]
-    );
+      ]);
+    } else {
+      Alert.alert('Remove document?', item.title, [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            const r = await softDeleteDocument(item.id);
+            if (!r.ok) Alert.alert('Error', r.message);
+            else await load(true);
+          },
+        },
+      ]);
+    }
   };
 
   return (
@@ -262,98 +176,71 @@ export default function VaultScreen({ onBack, onOpenDocument }: Props) {
         <View style={styles.headerRow}>
           <Text style={styles.title}>Vault</Text>
           <Pressable
-            style={styles.addHeaderBtn}
-            onPress={() => {
-              setShowAdd((v) => !v);
-              if (showAdd) resetForm();
-            }}
+            style={styles.addBtn}
+            onPress={onQuickAdd}
+            disabled={adding}
           >
-            <Text style={styles.addHeaderBtnText}>
-              {showAdd ? 'Close' : '+ Add'}
-            </Text>
+            {adding ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <Text style={styles.addBtnText}>+ Add</Text>
+            )}
           </Pressable>
         </View>
       </View>
 
       <TextInput
         style={styles.search}
-        placeholder="Search title, type, issuer..."
+        placeholder="Search..."
         placeholderTextColor="#8A8A8A"
         value={query}
         onChangeText={setQuery}
       />
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chips}
-      >
-        {FILTERS.map((f) => {
-          const active = filter === f.key;
-          return (
-            <Pressable
-              key={f.key}
-              style={[styles.chip, active && styles.chipActive]}
-              onPress={() => setFilter(f.key)}
-            >
-              <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                {f.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      {showAdd && (
-        <View style={styles.form}>
-          <Text style={styles.label}>New document</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Title"
-            placeholderTextColor="#8A8A8A"
-            value={title}
-            onChangeText={setTitle}
-          />
-          <DocTypePicker value={docType} onChange={setDocType} />
-          <TextInput
-            style={styles.input}
-            placeholder="Issuer (optional)"
-            placeholderTextColor="#8A8A8A"
-            value={issuer}
-            onChangeText={setIssuer}
-          />
-          <ExpiryDateField value={expiryDate} onChange={setExpiryDate} />
+      <View style={styles.chips}>
+        {(
+          [
+            ['all', 'All'],
+            ['mine', 'Mine'],
+            ['shared', 'Shared'],
+          ] as const
+        ).map(([key, label]) => (
           <Pressable
-            style={[styles.addBtn, saving && { opacity: 0.6 }]}
-            onPress={onAdd}
-            disabled={saving}
+            key={key}
+            style={[styles.chip, sectionFilter === key && styles.chipOn]}
+            onPress={() => setSectionFilter(key)}
           >
-            {saving ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Text style={styles.addBtnText}>Save to vault</Text>
-            )}
+            <Text
+              style={[
+                styles.chipText,
+                sectionFilter === key && styles.chipTextOn,
+              ]}
+            >
+              {label}
+            </Text>
           </Pressable>
-        </View>
-      )}
+        ))}
+      </View>
 
-      {loading ? (
-        <ActivityIndicator style={{ marginTop: 24 }} color="#AD8438" />
+      {loading && docs.length === 0 ? (
+        <ActivityIndicator style={{ marginTop: 32 }} color="#AD8438" />
       ) : (
-        <SectionList
-          sections={sections}
-          keyExtractor={(row) => row.id}
+        <FlatList
+          data={listData}
+          keyExtractor={(item) => item.id}
           refreshControl={
-            <RefreshControl refreshing={loading} onRefresh={load} />
+            <RefreshControl
+              refreshing={loading}
+              onRefresh={() => load(true)}
+            />
           }
-          renderSectionHeader={({ section }) => (
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>{section.title}</Text>
-              <Text style={styles.sectionCount}>{section.data.length}</Text>
-            </View>
-          )}
-          renderItem={({ item, section }) => {
-            const isShared = section.title === 'Shared with me';
+          ListEmptyComponent={
+            <Text style={styles.empty}>No documents. Tap + Add.</Text>
+          }
+          initialNumToRender={12}
+          windowSize={8}
+          renderItem={({ item }) => {
+            const isShared = !!(myUserId && item.owner_user_id !== myUserId);
             return (
               <Pressable
                 style={styles.row}
@@ -363,103 +250,36 @@ export default function VaultScreen({ onBack, onOpenDocument }: Props) {
                   <Text style={styles.rowTitle}>{item.title}</Text>
                   <Text style={styles.rowMeta}>
                     {item.doc_type}
-                    {item.issuer ? ` · ${item.issuer}` : ''}
                     {item.file_path ? ' · File' : ''}
                   </Text>
                   {!isShared && sharedOutIds.has(item.id) && (
-                    <Text style={styles.sharedOutTag}>Shared with family</Text>
+                    <Text style={styles.sharedOut}>Shared with family</Text>
+                  )}
+                  {isShared && (
+                    <Text style={styles.sharedIn}>Shared with you</Text>
                   )}
                   {!!item.expiry_date && (
-                    <Text style={styles.rowExpiry}>
+                    <Text style={styles.expiry}>
                       {formatExpiryLabel(item.expiry_date)}
                     </Text>
                   )}
                 </View>
-                <View style={styles.rowActions}>
-                  {isShared ? (
-                    <Pressable
-                      onPress={(e) => {
-                        e.stopPropagation?.();
-                        onRemoveShared(item.id, item.title);
-                      }}
-                    >
-                      <Text style={styles.delete}>Remove for me</Text>
-                    </Pressable>
-                  ) : (
-                    <>
-                      <Pressable
-                        onPress={(e) => {
-                          e.stopPropagation?.();
-                          openEdit(item);
-                        }}
-                      >
-                        <Text style={styles.edit}>Edit</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={(e) => {
-                          e.stopPropagation?.();
-                          onDeleteOwned(item.id, item.title);
-                        }}
-                      >
-                        <Text style={styles.delete}>Remove</Text>
-                      </Pressable>
-                    </>
-                  )}
-                </View>
+                <Pressable onPress={() => onDelete(item)}>
+                  <Text style={styles.delete}>
+                    {isShared ? 'Remove' : 'Delete'}
+                  </Text>
+                </Pressable>
               </Pressable>
             );
           }}
-          ListEmptyComponent={
-            <Text style={styles.empty}>No documents found.</Text>
-          }
         />
       )}
-
-      <Modal visible={!!editDoc} animationType="slide" transparent>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Edit document</Text>
-            <TextInput
-              style={styles.input}
-              value={title}
-              onChangeText={setTitle}
-              placeholder="Title"
-              placeholderTextColor="#8A8A8A"
-            />
-            <DocTypePicker value={docType} onChange={setDocType} />
-            <TextInput
-              style={styles.input}
-              value={issuer}
-              onChangeText={setIssuer}
-              placeholder="Issuer"
-              placeholderTextColor="#8A8A8A"
-            />
-            <ExpiryDateField value={expiryDate} onChange={setExpiryDate} />
-            <Pressable
-              style={[styles.addBtn, saving && { opacity: 0.6 }]}
-              onPress={onSaveEdit}
-              disabled={saving}
-            >
-              <Text style={styles.addBtnText}>Save changes</Text>
-            </Pressable>
-            <Pressable
-              style={styles.cancelBtn}
-              onPress={() => {
-                setEditDoc(null);
-                resetForm();
-              }}
-            >
-              <Text style={styles.cancelText}>Cancel</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F7F7F5', paddingTop: 56 },
+  container: { flex: 1, backgroundColor: '#F7F7F5', paddingTop: 52 },
   header: { paddingHorizontal: 24, marginBottom: 8 },
   back: { color: '#1A5F9E', fontSize: 16, marginBottom: 8 },
   headerRow: {
@@ -468,13 +288,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   title: { fontSize: 28, fontWeight: '700', color: '#152447' },
-  addHeaderBtn: {
+  addBtn: {
     backgroundColor: '#AD8438',
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 10,
+    minWidth: 64,
+    alignItems: 'center',
   },
-  addHeaderBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  addBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
   search: {
     marginHorizontal: 24,
     marginBottom: 10,
@@ -488,10 +310,10 @@ const styles = StyleSheet.create({
     color: '#152447',
   },
   chips: {
-    paddingHorizontal: 24,
-    paddingBottom: 10,
     flexDirection: 'row',
-    alignItems: 'center',
+    paddingHorizontal: 24,
+    marginBottom: 8,
+    gap: 8,
   },
   chip: {
     borderWidth: 1,
@@ -500,60 +322,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 20,
-    marginRight: 8,
   },
-  chipActive: { backgroundColor: '#152447', borderColor: '#152447' },
+  chipOn: { backgroundColor: '#152447', borderColor: '#152447' },
   chipText: { fontSize: 13, color: '#5C5C5C', fontWeight: '600' },
-  chipTextActive: { color: '#fff' },
-  form: {
-    marginHorizontal: 24,
-    marginBottom: 12,
-    backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E8E8E8',
-  },
-  label: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#152447',
-    marginBottom: 8,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    marginBottom: 8,
-    fontSize: 16,
-    color: '#152447',
-    backgroundColor: '#fff',
-  },
-  addBtn: {
-    backgroundColor: '#AD8438',
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  addBtnText: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  sectionHeader: {
-    paddingHorizontal: 24,
-    paddingTop: 14,
-    paddingBottom: 8,
-    backgroundColor: '#F7F7F5',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  sectionTitle: { fontSize: 16, fontWeight: '700', color: '#152447' },
-  sectionCount: { fontSize: 13, color: '#5C5C5C', fontWeight: '600' },
+  chipTextOn: { color: '#fff' },
   empty: {
     textAlign: 'center',
     color: '#5C5C5C',
-    marginTop: 32,
+    marginTop: 40,
     paddingHorizontal: 24,
   },
   row: {
@@ -569,39 +345,23 @@ const styles = StyleSheet.create({
   },
   rowTitle: { fontSize: 16, fontWeight: '600', color: '#152447' },
   rowMeta: { fontSize: 13, color: '#5C5C5C', marginTop: 2 },
-  sharedOutTag: {
+  sharedOut: {
     marginTop: 4,
     fontSize: 12,
     fontWeight: '700',
     color: '#AD8438',
   },
-  rowExpiry: {
+  sharedIn: {
+    marginTop: 4,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1A5F9E',
+  },
+  expiry: {
     fontSize: 13,
     color: '#A96A2A',
     marginTop: 4,
     fontWeight: '600',
   },
-  rowActions: { alignItems: 'flex-end', gap: 10 },
-  edit: { color: '#1A5F9E', fontWeight: '600' },
-  delete: { color: '#A96A2A', fontWeight: '600' },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    justifyContent: 'flex-end',
-  },
-  modalCard: {
-    backgroundColor: '#F7F7F5',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 24,
-    paddingBottom: 40,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#152447',
-    marginBottom: 12,
-  },
-  cancelBtn: { marginTop: 12, alignItems: 'center', padding: 12 },
-  cancelText: { color: '#5C5C5C', fontSize: 16 },
+  delete: { color: '#A96A2A', fontWeight: '600', marginLeft: 8 },
 });
