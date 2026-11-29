@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   View,
   Text,
@@ -9,11 +9,19 @@ import {
   Alert,
   ActivityIndicator,
 } from 'react-native';
-import { DOC_TEMPLATES, templateById } from '../lib/docTemplates';
 import {
-  createDocumentStructured,
+  createDocumentSimple,
   attachFileToDocument,
 } from '../lib/documents';
+
+const TYPES = [
+  { id: 'appliance', label: 'Appliance (washer, AC, TV…)' },
+  { id: 'vehicle', label: 'Vehicle (car / bike)' },
+  { id: 'insurance', label: 'Insurance' },
+  { id: 'id', label: 'ID (Aadhaar, PAN, Passport)' },
+  { id: 'education', label: 'Education certificate' },
+  { id: 'other', label: 'Other' },
+];
 
 type Props = {
   onBack: () => void;
@@ -21,104 +29,93 @@ type Props = {
 };
 
 export default function AddDocumentScreen({ onBack, onCreated }: Props) {
-  const [step, setStep] = useState<'type' | 'fields'>('type');
-  const [typeId, setTypeId] = useState('other');
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [docType, setDocType] = useState('other');
+  const [itemName, setItemName] = useState('');
+  const [issuer, setIssuer] = useState('');
+  const [expiry, setExpiry] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const template = useMemo(() => templateById(typeId), [typeId]);
-
-  const setField = (key: string, v: string) =>
-    setValues((prev) => ({ ...prev, [key]: v }));
-
   const save = async (withPhoto: boolean) => {
-    for (const f of template.fields) {
-      if (f.required && !values[f.key]?.trim()) {
-        Alert.alert('Required', f.label);
-        return;
-      }
+    if (!itemName.trim()) {
+      Alert.alert('Enter item name', 'Example: Washing machine, Family car');
+      return;
     }
     setBusy(true);
-    const item_name = values.item_name || values.title || 'Untitled';
-    const meta: Record<string, string> = { ...values };
-    delete meta.item_name;
-    delete meta.issuer;
-    delete meta.expiry_date;
-    delete meta.notes;
-
-    const result = await createDocumentStructured({
-      title: item_name,
-      item_name,
-      doc_type: template.id,
-      category: template.category,
-      issuer: values.issuer || undefined,
-      expiry_date: values.expiry_date || values.warranty_until || values.insurance_until || undefined,
-      notes: values.notes || undefined,
-      meta,
+    const r = await createDocumentSimple({
+      title: itemName.trim(),
+      item_name: itemName.trim(),
+      doc_type: docType,
+      issuer: issuer.trim() || undefined,
+      expiry_date: expiry.trim() || undefined,
     });
-    if (!result.ok) {
+    if (!r.ok) {
       setBusy(false);
-      Alert.alert('Could not save', result.message);
+      Alert.alert('Could not save', r.message);
       return;
     }
     if (withPhoto) {
-      const att = await attachFileToDocument(result.id, 'image');
-      if (!att.ok && att.message !== 'Cancelled') {
-        Alert.alert('Saved without file', att.message);
+      const a = await attachFileToDocument(r.id, 'image');
+      if (!a.ok && a.message !== 'Cancelled') {
+        Alert.alert('Saved without photo', a.message);
       }
     }
     setBusy(false);
-    onCreated(result.id);
+    onCreated(r.id);
   };
-
-  if (step === 'type') {
-    return (
-      <ScrollView style={styles.container} contentContainerStyle={styles.pad}>
-        <Pressable onPress={onBack}>
-          <Text style={styles.back}>← Cancel</Text>
-        </Pressable>
-        <Text style={styles.title}>What are you adding?</Text>
-        <Text style={styles.help}>Photo is optional. Choose a type first.</Text>
-        {DOC_TEMPLATES.map((t) => (
-          <Pressable
-            key={t.id}
-            style={styles.typeRow}
-            onPress={() => {
-              setTypeId(t.id);
-              setValues({});
-              setStep('fields');
-            }}
-          >
-            <Text style={styles.typeLabel}>{t.label}</Text>
-          </Pressable>
-        ))}
-      </ScrollView>
-    );
-  }
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.pad}>
-      <Pressable onPress={() => setStep('type')}>
-        <Text style={styles.back}>← Change type</Text>
+      <Pressable onPress={onBack}>
+        <Text style={styles.back}>← Cancel</Text>
       </Pressable>
-      <Text style={styles.title}>{template.label}</Text>
-      <Text style={styles.help}>{template.attachHint}</Text>
+      <Text style={styles.title}>Add document</Text>
+      <Text style={styles.help}>
+        Name the item first. Photo is optional.
+      </Text>
 
-      {template.fields.map((f) => (
-        <View key={f.key} style={{ marginBottom: 10 }}>
-          <Text style={styles.fieldLabel}>
-            {f.label}
-            {f.required ? ' *' : ''}
-          </Text>
-          <TextInput
-            style={styles.input}
-            placeholder={f.placeholder || f.label}
-            placeholderTextColor="#8A8A8A"
-            value={values[f.key] || ''}
-            onChangeText={(v) => setField(f.key, v)}
-          />
-        </View>
-      ))}
+      <Text style={styles.label}>Type</Text>
+      <View style={styles.chips}>
+        {TYPES.map((t) => (
+          <Pressable
+            key={t.id}
+            style={[styles.chip, docType === t.id && styles.chipOn]}
+            onPress={() => setDocType(t.id)}
+          >
+            <Text
+              style={[styles.chipText, docType === t.id && styles.chipTextOn]}
+            >
+              {t.label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+
+      <Text style={styles.label}>Item name *</Text>
+      <TextInput
+        style={styles.input}
+        placeholder="e.g. Washing machine"
+        placeholderTextColor="#999"
+        value={itemName}
+        onChangeText={setItemName}
+      />
+
+      <Text style={styles.label}>Company / issuer</Text>
+      <TextInput
+        style={styles.input}
+        placeholder="Optional"
+        placeholderTextColor="#999"
+        value={issuer}
+        onChangeText={setIssuer}
+      />
+
+      <Text style={styles.label}>Expiry / warranty (YYYY-MM-DD)</Text>
+      <TextInput
+        style={styles.input}
+        placeholder="Optional"
+        placeholderTextColor="#999"
+        value={expiry}
+        onChangeText={setExpiry}
+      />
 
       <Pressable
         style={[styles.primary, busy && { opacity: 0.6 }]}
@@ -128,16 +125,15 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
         {busy ? (
           <ActivityIndicator color="#fff" />
         ) : (
-          <Text style={styles.primaryText}>Save without photo</Text>
+          <Text style={styles.primaryText}>Save</Text>
         )}
       </Pressable>
-
       <Pressable
         style={[styles.secondary, busy && { opacity: 0.6 }]}
         onPress={() => save(true)}
         disabled={busy}
       >
-        <Text style={styles.secondaryText}>Save + attach photo</Text>
+        <Text style={styles.secondaryText}>Save + photo</Text>
       </Pressable>
     </ScrollView>
   );
@@ -145,49 +141,53 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F7F7F5' },
-  pad: { paddingHorizontal: 24, paddingTop: 52, paddingBottom: 40 },
-  back: { color: '#1A5F9E', marginBottom: 12, fontSize: 16 },
-  title: { fontSize: 24, fontWeight: '700', color: '#152447', marginBottom: 8 },
-  help: { fontSize: 14, color: '#5C5C5C', marginBottom: 16 },
-  typeRow: {
-    backgroundColor: '#fff',
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: '#E8E8E8',
+  pad: { paddingHorizontal: 22, paddingTop: 52, paddingBottom: 40 },
+  back: { color: '#1A5F9E', fontSize: 16, marginBottom: 12 },
+  title: { fontSize: 26, fontWeight: '800', color: '#152447' },
+  help: { color: '#666', marginBottom: 16, marginTop: 6 },
+  label: {
+    fontWeight: '700',
+    color: '#444',
+    marginBottom: 6,
+    marginTop: 8,
   },
-  typeLabel: { fontSize: 16, fontWeight: '600', color: '#152447' },
-  fieldLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#5C5C5C',
-    marginBottom: 4,
-  },
-  input: {
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  chip: {
     borderWidth: 1,
     borderColor: '#E0E0E0',
-    borderRadius: 12,
-    padding: 12,
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     backgroundColor: '#fff',
+  },
+  chipOn: { backgroundColor: '#152447', borderColor: '#152447' },
+  chipText: { fontSize: 13, color: '#555' },
+  chipTextOn: { color: '#fff' },
+  input: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    borderRadius: 12,
+    padding: 14,
     fontSize: 16,
     color: '#152447',
+    marginBottom: 4,
   },
   primary: {
     backgroundColor: '#AD8438',
-    borderRadius: 12,
+    borderRadius: 14,
     paddingVertical: 16,
     alignItems: 'center',
-    marginTop: 12,
+    marginTop: 20,
   },
-  primaryText: { color: '#fff', fontWeight: '700', fontSize: 16 },
+  primaryText: { color: '#fff', fontWeight: '800', fontSize: 16 },
   secondary: {
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: '#AD8438',
-    borderRadius: 12,
+    borderRadius: 14,
     paddingVertical: 14,
     alignItems: 'center',
     marginTop: 10,
   },
-  secondaryText: { color: '#AD8438', fontWeight: '600', fontSize: 16 },
+  secondaryText: { color: '#AD8438', fontWeight: '700' },
 });

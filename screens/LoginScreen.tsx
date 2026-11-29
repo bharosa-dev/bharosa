@@ -42,7 +42,7 @@ export default function LoginScreen({ onLoggedIn }: Props) {
       setBusy(false);
       if (error) Alert.alert('Sign up failed', error.message);
       else {
-        Alert.alert('Account created', 'You can sign in now.');
+        Alert.alert('Account created', 'Sign in now.');
         setMode('login');
       }
     }
@@ -50,15 +50,15 @@ export default function LoginScreen({ onLoggedIn }: Props) {
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={styles.wrap}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <Text style={styles.brand}>Bharosa</Text>
-      <Text style={styles.sub}>Family documents & care</Text>
+      <Text style={styles.sub}>Your documents, simple & safe</Text>
       <TextInput
         style={styles.input}
         placeholder="Email"
-        placeholderTextColor="#8A8A8A"
+        placeholderTextColor="#999"
         autoCapitalize="none"
         keyboardType="email-address"
         value={email}
@@ -67,20 +67,20 @@ export default function LoginScreen({ onLoggedIn }: Props) {
       <TextInput
         style={styles.input}
         placeholder="Password"
-        placeholderTextColor="#8A8A8A"
+        placeholderTextColor="#999"
         secureTextEntry
         value={password}
         onChangeText={setPassword}
       />
       <Pressable
-        style={[styles.primary, busy && { opacity: 0.6 }]}
+        style={[styles.btn, busy && { opacity: 0.6 }]}
         onPress={submit}
         disabled={busy}
       >
         {busy ? (
           <ActivityIndicator color="#fff" />
         ) : (
-          <Text style={styles.primaryText}>
+          <Text style={styles.btnText}>
             {mode === 'login' ? 'Sign in' : 'Create account'}
           </Text>
         )}
@@ -90,7 +90,7 @@ export default function LoginScreen({ onLoggedIn }: Props) {
         style={{ marginTop: 16 }}
       >
         <Text style={styles.link}>
-          {mode === 'login' ? 'New? Create account' : 'Have account? Sign in'}
+          {mode === 'login' ? 'New user? Create account' : 'Have account? Sign in'}
         </Text>
       </Pressable>
     </KeyboardAvoidingView>
@@ -98,41 +98,41 @@ export default function LoginScreen({ onLoggedIn }: Props) {
 }
 
 const styles = StyleSheet.create({
-  container: {
+  wrap: {
     flex: 1,
     backgroundColor: '#F7F7F5',
-    paddingHorizontal: 24,
     justifyContent: 'center',
+    paddingHorizontal: 28,
   },
   brand: {
-    fontSize: 32,
-    fontWeight: '700',
+    fontSize: 34,
+    fontWeight: '800',
     color: '#152447',
     textAlign: 'center',
   },
   sub: {
-    fontSize: 15,
-    color: '#5C5C5C',
     textAlign: 'center',
+    color: '#666',
     marginBottom: 28,
     marginTop: 8,
   },
   input: {
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 12,
     backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 12,
     fontSize: 16,
     color: '#152447',
   },
-  primary: {
+  btn: {
     backgroundColor: '#AD8438',
-    borderRadius: 12,
+    borderRadius: 14,
     paddingVertical: 16,
     alignItems: 'center',
+    marginTop: 4,
   },
-  primaryText: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  link: { color: '#1A5F9E', textAlign: 'center' },
+  btnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  link: { textAlign: 'center', color: '#1A5F9E', fontSize: 15 },
 });

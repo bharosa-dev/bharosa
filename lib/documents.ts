@@ -1,7 +1,13 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system';
 import { supabase } from './supabase';
-import { getCachedDocuments, setCachedDocuments } from './cache';
+import {
+  getCachedDocuments,
+  setCachedDocuments,
+  setOfflineFileUri,
+  getOfflineFileUri,
+} from './cache';
 
 export type DocumentRow = {
   id: string;
@@ -14,24 +20,24 @@ export type DocumentRow = {
   item_name?: string | null;
   category?: string | null;
   meta?: Record<string, unknown> | null;
-  confirmation_status: string | null;
+  confirmation_status?: string | null;
   file_path: string | null;
-  file_mime?: string | null;
   created_at: string;
   updated_at?: string | null;
   deleted_at?: string | null;
 };
 
 const SELECT =
-  'id, owner_user_id, title, doc_type, issuer, expiry_date, notes, item_name, category, meta, confirmation_status, file_path, file_mime, created_at, updated_at';
+  'id, owner_user_id, title, doc_type, issuer, expiry_date, notes, item_name, category, meta, confirmation_status, file_path, created_at, updated_at';
 
+/** What user sees first in lists */
 export function displayTitle(d: DocumentRow): string {
-  return (d.item_name || d.title || 'Untitled').trim();
+  const name = (d.item_name || d.title || 'Untitled').trim();
+  return name;
 }
 
 export function displaySubtitle(d: DocumentRow): string {
-  const bits = [d.doc_type, d.issuer].filter(Boolean);
-  return bits.join(' · ');
+  return [d.doc_type, d.issuer].filter(Boolean).join(' · ');
 }
 
 export async function listMyDocumentsNetwork(): Promise<DocumentRow[]> {
@@ -53,15 +59,15 @@ export async function listMyDocuments(): Promise<DocumentRow[]> {
   return docs;
 }
 
-export async function listMyDocumentsCached(opts?: {
-  forceNetwork?: boolean;
-}): Promise<{ docs: DocumentRow[]; fromCache: boolean }> {
-  if (!opts?.forceNetwork) {
-    const cached = await getCachedDocuments();
-    if (cached) {
-      void listMyDocuments();
-      return { docs: cached, fromCache: true };
-    }
+/** Instant UI: cache first, then refresh */
+export async function listMyDocumentsFast(): Promise<{
+  docs: DocumentRow[];
+  fromCache: boolean;
+}> {
+  const cached = await getCachedDocuments();
+  if (cached && cached.length >= 0) {
+    void listMyDocuments();
+    return { docs: cached, fromCache: true };
   }
   const docs = await listMyDocuments();
   return { docs, fromCache: false };
@@ -78,97 +84,94 @@ export async function getDocumentById(id: string): Promise<DocumentRow | null> {
   return data as DocumentRow | null;
 }
 
-export async function createDocumentStructured(input: {
+export async function createDocumentSimple(input: {
   title: string;
-  doc_type: string;
+  item_name?: string;
+  doc_type?: string;
   issuer?: string;
   expiry_date?: string;
   notes?: string;
-  item_name?: string;
-  category?: string;
-  meta?: Record<string, unknown>;
 }): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
   const { data: userData } = await supabase.auth.getUser();
   if (!userData.user) return { ok: false, message: 'Not signed in' };
 
+  const title = (input.item_name || input.title || 'Untitled').trim();
+
   const { data, error } = await supabase.rpc('create_my_document', {
-    p_title: input.title.trim() || input.item_name || 'Untitled',
+    p_title: title,
     p_doc_type: input.doc_type || 'other',
     p_issuer: input.issuer || null,
     p_expiry_date: input.expiry_date || null,
     p_notes: input.notes || null,
-    p_item_name: input.item_name || null,
-    p_category: input.category || null,
-    p_meta: input.meta || {},
+    p_item_name: input.item_name || title,
+    p_category: input.doc_type || 'other',
+    p_meta: {},
   });
 
-  if (error) {
-    // Fallback if RPC not updated yet
-    const { data: row, error: e2 } = await supabase
-      .from('documents')
-      .insert({
-        owner_user_id: userData.user.id,
-        title: input.title.trim() || input.item_name || 'Untitled',
-        doc_type: input.doc_type || 'other',
-        issuer: input.issuer || null,
-        expiry_date: input.expiry_date || null,
-        notes: input.notes || null,
-        item_name: input.item_name || null,
-        category: input.category || null,
-        meta: input.meta || {},
-      })
-      .select('id')
-      .single();
-    if (e2) return { ok: false, message: error.message + ' | ' + e2.message };
+  if (!error && data) {
     await listMyDocuments();
-    return { ok: true, id: String(row.id) };
+    return { ok: true, id: String(data) };
   }
 
+  // Fallback insert if RPC signature differs
+  const { data: row, error: e2 } = await supabase
+    .from('documents')
+    .insert({
+      owner_user_id: userData.user.id,
+      title,
+      item_name: input.item_name || title,
+      doc_type: input.doc_type || 'other',
+      issuer: input.issuer || null,
+      expiry_date: input.expiry_date || null,
+      notes: input.notes || null,
+    })
+    .select('id')
+    .single();
+
+  if (e2) {
+    return {
+      ok: false,
+      message: (error?.message || '') + ' | ' + e2.message,
+    };
+  }
   await listMyDocuments();
-  return { ok: true, id: String(data) };
+  return { ok: true, id: String(row.id) };
 }
 
-export async function softDeleteDocument(
-  id: string
-): Promise<{ ok: true } | { ok: false; message: string }> {
+export async function softDeleteDocument(id: string) {
   const { error } = await supabase
     .from('documents')
     .update({ deleted_at: new Date().toISOString() })
     .eq('id', id);
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false as const, message: error.message };
   await listMyDocuments();
-  return { ok: true };
+  return { ok: true as const };
 }
 
-export async function confirmDocumentFields(
+export async function updateDocumentFields(
   id: string,
   fields: {
     title?: string;
     item_name?: string;
-    issuer?: string;
+    issuer?: string | null;
     expiry_date?: string | null;
-    notes?: string;
   }
-): Promise<{ ok: true } | { ok: false; message: string }> {
+) {
   const { error } = await supabase
     .from('documents')
-    .update({
-      ...fields,
-      confirmation_status: 'user_confirmed',
-      updated_at: new Date().toISOString(),
-    })
+    .update({ ...fields, updated_at: new Date().toISOString() })
     .eq('id', id);
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false as const, message: error.message };
   await listMyDocuments();
-  return { ok: true };
+  return { ok: true as const };
 }
 
 export async function attachFileToDocument(
   documentId: string,
   source: 'image' | 'camera' | 'file'
-): Promise<{ ok: true } | { ok: false; message: string }> {
+) {
   const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) return { ok: false, message: 'Not signed in' };
+  if (!userData.user) return { ok: false as const, message: 'Not signed in' };
 
   let uri: string | null = null;
   let mime = 'image/jpeg';
@@ -178,7 +181,8 @@ export async function attachFileToDocument(
     const res = await DocumentPicker.getDocumentAsync({
       copyToCacheDirectory: true,
     });
-    if (res.canceled || !res.assets?.[0]) return { ok: false, message: 'Cancelled' };
+    if (res.canceled || !res.assets?.[0])
+      return { ok: false as const, message: 'Cancelled' };
     uri = res.assets[0].uri;
     mime = res.assets[0].mimeType || 'application/octet-stream';
     name = res.assets[0].name || name;
@@ -187,7 +191,8 @@ export async function attachFileToDocument(
       source === 'camera'
         ? await ImagePicker.requestCameraPermissionsAsync()
         : await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return { ok: false, message: 'Permission required' };
+    if (!perm.granted)
+      return { ok: false as const, message: 'Permission required' };
     const picked =
       source === 'camera'
         ? await ImagePicker.launchCameraAsync({ quality: 0.7 })
@@ -196,7 +201,7 @@ export async function attachFileToDocument(
             mediaTypes: ImagePicker.MediaTypeOptions.Images,
           });
     if (picked.canceled || !picked.assets?.[0])
-      return { ok: false, message: 'Cancelled' };
+      return { ok: false as const, message: 'Cancelled' };
     uri = picked.assets[0].uri;
   }
 
@@ -206,25 +211,60 @@ export async function attachFileToDocument(
   const { error: upErr } = await supabase.storage
     .from('documents')
     .upload(path, blob, { contentType: mime, upsert: true });
-  if (upErr) return { ok: false, message: upErr.message };
+  if (upErr) return { ok: false as const, message: upErr.message };
 
   const { error } = await supabase
     .from('documents')
-    .update({ file_path: path, file_mime: mime })
+    .update({ file_path: path })
     .eq('id', documentId);
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false as const, message: error.message };
   await listMyDocuments();
-  return { ok: true };
+  return { ok: true as const };
 }
 
-export async function getDocumentSignedUrl(
-  filePath: string
-): Promise<string | null> {
+export async function getDocumentSignedUrl(filePath: string) {
   const { data, error } = await supabase.storage
     .from('documents')
-    .createSignedUrl(filePath, 300);
+    .createSignedUrl(filePath, 600);
   if (error) return null;
   return data.signedUrl;
+}
+
+/** Download file to device so it works offline later */
+export async function saveDocumentForOffline(
+  doc: DocumentRow
+): Promise<{ ok: true; uri: string } | { ok: false; message: string }> {
+  if (!doc.file_path) {
+    return { ok: false, message: 'No file attached to this document' };
+  }
+  const url = await getDocumentSignedUrl(doc.file_path);
+  if (!url) return { ok: false, message: 'Could not get download link' };
+
+  const dir = FileSystem.documentDirectory + 'bharosa_offline/';
+  await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(
+    () => undefined
+  );
+  const ext = doc.file_path.split('.').pop() || 'bin';
+  const local = `${dir}${doc.id}.${ext}`;
+  const result = await FileSystem.downloadAsync(url, local);
+  await setOfflineFileUri(doc.id, result.uri);
+  return { ok: true, uri: result.uri };
+}
+
+export async function openDocumentFile(doc: DocumentRow): Promise<{
+  ok: true;
+  uri: string;
+  offline: boolean;
+} | { ok: false; message: string }> {
+  const local = await getOfflineFileUri(doc.id);
+  if (local) {
+    const info = await FileSystem.getInfoAsync(local);
+    if (info.exists) return { ok: true, uri: local, offline: true };
+  }
+  if (!doc.file_path) return { ok: false, message: 'No file' };
+  const url = await getDocumentSignedUrl(doc.file_path);
+  if (!url) return { ok: false, message: 'Need internet to open (not saved offline)' };
+  return { ok: true, uri: url, offline: false };
 }
 
 export function formatExpiryLabel(expiry: string | null | undefined): string {
@@ -237,25 +277,27 @@ export function formatExpiryLabel(expiry: string | null | undefined): string {
     (d.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)
   );
   if (diff < 0) return `Expired ${Math.abs(diff)}d ago`;
-  if (diff === 0) return 'Expires today';
-  if (diff <= 30) return `Expires in ${diff}d`;
-  return `Expires ${expiry}`;
+  if (diff === 0) return 'Due today';
+  if (diff <= 30) return `Due in ${diff} days`;
+  return `Due ${expiry}`;
 }
 
-export function getAttentionDocuments(
+export function getDueSoon(
   docs: DocumentRow[],
-  withinDays = 30
+  withinDays = 45
 ): DocumentRow[] {
   const today = new Date();
   today.setHours(12, 0, 0, 0);
   return docs
     .filter((d) => d.expiry_date)
-    .filter((d) => {
+    .map((d) => {
       const exp = new Date(d.expiry_date! + 'T12:00:00');
-      const diff = Math.ceil(
+      const days = Math.ceil(
         (exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)
       );
-      return diff <= withinDays;
+      return { d, days };
     })
-    .sort((a, b) => (a.expiry_date! > b.expiry_date! ? 1 : -1));
+    .filter((x) => x.days <= withinDays)
+    .sort((a, b) => a.days - b.days)
+    .map((x) => x.d);
 }

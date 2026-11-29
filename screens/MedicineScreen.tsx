@@ -17,7 +17,6 @@ import {
   softDeleteMedicine,
   markDose,
   listRecentDoseLogs,
-  todayDoseStats,
   Medicine,
   DoseLog,
 } from '../lib/medicines';
@@ -25,7 +24,7 @@ import {
 export default function MedicineScreen() {
   const [meds, setMeds] = useState<Medicine[]>([]);
   const [history, setHistory] = useState<DoseLog[]>([]);
-  const [stats, setStats] = useState({ taken: 0, pending: 0, skipped: 0 });
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
   const [dosage, setDosage] = useState('');
@@ -33,9 +32,15 @@ export default function MedicineScreen() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    setMeds(await listMedicines());
+    const res = await listMedicines();
+    if (!res.ok) {
+      setError(res.message);
+      setMeds([]);
+    } else {
+      setError(null);
+      setMeds(res.data);
+    }
     setHistory(await listRecentDoseLogs(20));
-    setStats(await todayDoseStats());
     setLoading(false);
   }, []);
 
@@ -44,18 +49,10 @@ export default function MedicineScreen() {
   }, [load]);
 
   const onAdd = async () => {
-    if (!name.trim()) {
-      Alert.alert('Enter medicine name');
-      return;
-    }
     setBusy(true);
-    const r = await addMedicine({
-      name,
-      dosage,
-      time_of_day: '08:00',
-    });
+    const r = await addMedicine({ name, dosage });
     setBusy(false);
-    if (!r.ok) Alert.alert(r.message);
+    if (!r.ok) Alert.alert('Cannot add', r.message);
     else {
       setName('');
       setDosage('');
@@ -66,31 +63,32 @@ export default function MedicineScreen() {
   return (
     <View style={styles.container}>
       <Text style={styles.title}>Medicines</Text>
-      <View style={styles.stats}>
-        <Text style={styles.stat}>Taken {stats.taken}</Text>
-        <Text style={styles.stat}>Pending {stats.pending}</Text>
-        <Text style={styles.stat}>Skipped {stats.skipped}</Text>
-      </View>
-      <Text style={styles.note}>
-        Push notifications need a real APK build (not Expo Go).
-      </Text>
+      {error ? (
+        <View style={styles.errBox}>
+          <Text style={styles.errText}>{error}</Text>
+        </View>
+      ) : null}
 
       <View style={styles.card}>
         <TextInput
           style={styles.input}
           placeholder="Medicine name"
-          placeholderTextColor="#8A8A8A"
+          placeholderTextColor="#999"
           value={name}
           onChangeText={setName}
         />
         <TextInput
           style={styles.input}
-          placeholder="Dosage"
-          placeholderTextColor="#8A8A8A"
+          placeholder="Dosage (optional)"
+          placeholderTextColor="#999"
           value={dosage}
           onChangeText={setDosage}
         />
-        <Pressable style={styles.primary} onPress={onAdd} disabled={busy}>
+        <Pressable
+          style={[styles.primary, busy && { opacity: 0.6 }]}
+          onPress={onAdd}
+          disabled={busy}
+        >
           <Text style={styles.primaryText}>Add medicine</Text>
         </Pressable>
       </View>
@@ -104,23 +102,20 @@ export default function MedicineScreen() {
           refreshControl={
             <RefreshControl refreshing={loading} onRefresh={load} />
           }
-          ListHeaderComponent={
-            <Text style={styles.section}>Today / active</Text>
+          ListEmptyComponent={
+            !error ? (
+              <Text style={styles.empty}>No medicines yet.</Text>
+            ) : null
           }
           ListFooterComponent={
-            <View style={{ marginTop: 16 }}>
+            <View style={{ marginTop: 16, marginBottom: 40 }}>
               <Text style={styles.section}>Last 20 records</Text>
               {history.map((h) => (
                 <View key={h.id} style={styles.hist}>
                   <Text style={styles.histTitle}>
-                    {h.medicine_name || 'Medicine'} · {h.status}
+                    {h.medicine_name || 'Med'} · {h.status}
                   </Text>
-                  <Text style={styles.muted}>
-                    {h.dose_date}
-                    {h.taken_at
-                      ? ` · ${new Date(h.taken_at).toLocaleString()}`
-                      : ''}
-                  </Text>
+                  <Text style={styles.muted}>{h.dose_date}</Text>
                 </View>
               ))}
             </View>
@@ -138,8 +133,9 @@ export default function MedicineScreen() {
               </View>
               <Pressable
                 onPress={async () => {
-                  await markDose({ medicine_id: item.id, status: 'taken' });
-                  load();
+                  const r = await markDose(item.id, 'taken');
+                  if (!r.ok) Alert.alert(r.message);
+                  else load();
                 }}
               >
                 <Text style={styles.act}>Taken</Text>
@@ -183,50 +179,42 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#F7F7F5',
-    paddingHorizontal: 24,
+    paddingHorizontal: 22,
     paddingTop: 52,
   },
-  title: { fontSize: 28, fontWeight: '700', color: '#152447' },
-  stats: { flexDirection: 'row', gap: 8, marginVertical: 8 },
-  stat: {
-    backgroundColor: '#fff',
-    padding: 8,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#E8E8E8',
-    fontWeight: '600',
-    color: '#152447',
+  title: { fontSize: 28, fontWeight: '800', color: '#152447', marginBottom: 12 },
+  errBox: {
+    backgroundColor: '#FEF3C7',
+    padding: 12,
+    borderRadius: 12,
+    marginBottom: 10,
   },
-  note: { fontSize: 12, color: '#8A8A8A', marginBottom: 8 },
+  errText: { color: '#92400E', fontSize: 13 },
   card: {
     backgroundColor: '#fff',
     padding: 12,
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#E8E8E8',
+    borderColor: '#ECECEC',
     marginBottom: 12,
   },
   input: {
     borderWidth: 1,
-    borderColor: '#E0E0E0',
+    borderColor: '#E5E5E5',
     borderRadius: 10,
-    padding: 10,
+    padding: 12,
     marginBottom: 8,
     color: '#152447',
   },
   primary: {
     backgroundColor: '#AD8438',
-    borderRadius: 10,
-    padding: 12,
+    borderRadius: 12,
+    padding: 14,
     alignItems: 'center',
   },
-  primaryText: { color: '#fff', fontWeight: '700' },
-  section: {
-    fontWeight: '700',
-    color: '#152447',
-    marginBottom: 8,
-    marginTop: 4,
-  },
+  primaryText: { color: '#fff', fontWeight: '800' },
+  empty: { textAlign: 'center', color: '#777', marginTop: 20 },
+  section: { fontWeight: '800', color: '#152447', marginBottom: 8 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -235,20 +223,20 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     marginBottom: 8,
     borderWidth: 1,
-    borderColor: '#E8E8E8',
+    borderColor: '#ECECEC',
     gap: 8,
   },
-  rowTitle: { fontWeight: '600', color: '#152447' },
-  muted: { color: '#5C5C5C', fontSize: 13 },
-  act: { color: '#1A5F9E', fontWeight: '600', fontSize: 13 },
-  del: { color: '#A96A2A', fontWeight: '600', fontSize: 13 },
+  rowTitle: { fontWeight: '700', color: '#152447' },
+  muted: { color: '#777', fontSize: 13 },
+  act: { color: '#1A5F9E', fontWeight: '700', fontSize: 13 },
+  del: { color: '#B45309', fontWeight: '700', fontSize: 13 },
   hist: {
     backgroundColor: '#fff',
     padding: 10,
     borderRadius: 10,
     marginBottom: 6,
     borderWidth: 1,
-    borderColor: '#E8E8E8',
+    borderColor: '#ECECEC',
   },
   histTitle: { fontWeight: '600', color: '#152447' },
 });

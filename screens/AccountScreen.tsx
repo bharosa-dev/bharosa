@@ -7,7 +7,7 @@ import {
   Pressable,
   Alert,
 } from 'react-native';
-import { Profile, ensureMyProfile, updateMyProfile } from '../lib/profile';
+import { ensureMyProfile, updateMyProfile, Profile } from '../lib/profile';
 
 type Props = { onSignOut: () => void };
 
@@ -24,36 +24,39 @@ export default function AccountScreen({ onSignOut }: Props) {
     });
   }, []);
 
-  const save = async () => {
-    const r = await updateMyProfile({ full_name: name, phone });
-    if (!r.ok) Alert.alert(r.message);
-    else Alert.alert('Saved');
-  };
-
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>My account</Text>
-      <Text style={styles.muted}>{profile?.email || ''}</Text>
+      <Text style={styles.title}>Account</Text>
+      <Text style={styles.email}>{profile?.email || '—'}</Text>
+      <Text style={styles.label}>Full name</Text>
       <TextInput
         style={styles.input}
-        placeholder="Full name"
-        placeholderTextColor="#8A8A8A"
         value={name}
         onChangeText={setName}
+        placeholder="Your name"
+        placeholderTextColor="#999"
       />
+      <Text style={styles.label}>Phone</Text>
       <TextInput
         style={styles.input}
-        placeholder="Phone"
-        placeholderTextColor="#8A8A8A"
         value={phone}
         onChangeText={setPhone}
+        placeholder="Mobile number"
+        placeholderTextColor="#999"
         keyboardType="phone-pad"
       />
-      <Pressable style={styles.primary} onPress={save}>
-        <Text style={styles.primaryText}>Save profile</Text>
+      <Pressable
+        style={styles.primary}
+        onPress={async () => {
+          const r = await updateMyProfile({ full_name: name, phone });
+          if (!r.ok) Alert.alert(r.message);
+          else Alert.alert('Saved');
+        }}
+      >
+        <Text style={styles.primaryText}>Save</Text>
       </Pressable>
-      <Pressable style={styles.signOut} onPress={onSignOut}>
-        <Text style={styles.signOutText}>Sign out</Text>
+      <Pressable style={styles.out} onPress={onSignOut}>
+        <Text style={styles.outText}>Sign out</Text>
       </Pressable>
     </View>
   );
@@ -63,27 +66,28 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#F7F7F5',
-    paddingHorizontal: 24,
+    paddingHorizontal: 22,
     paddingTop: 52,
   },
-  title: { fontSize: 28, fontWeight: '700', color: '#152447' },
-  muted: { color: '#5C5C5C', marginBottom: 16 },
+  title: { fontSize: 28, fontWeight: '800', color: '#152447' },
+  email: { color: '#666', marginBottom: 20, marginTop: 4 },
+  label: { fontWeight: '700', color: '#444', marginBottom: 6 },
   input: {
+    backgroundColor: '#fff',
     borderWidth: 1,
-    borderColor: '#E0E0E0',
+    borderColor: '#E5E5E5',
     borderRadius: 12,
     padding: 14,
-    marginBottom: 10,
-    backgroundColor: '#fff',
+    marginBottom: 12,
     color: '#152447',
   },
   primary: {
     backgroundColor: '#AD8438',
-    borderRadius: 12,
-    padding: 14,
+    borderRadius: 14,
+    padding: 16,
     alignItems: 'center',
   },
-  primaryText: { color: '#fff', fontWeight: '700' },
-  signOut: { marginTop: 24, alignItems: 'center' },
-  signOutText: { color: '#A96A2A', fontWeight: '600' },
+  primaryText: { color: '#fff', fontWeight: '800' },
+  out: { marginTop: 28, alignItems: 'center' },
+  outText: { color: '#B45309', fontWeight: '700', fontSize: 16 },
 });

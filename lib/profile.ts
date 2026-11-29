@@ -7,21 +7,14 @@ export type Profile = {
   email: string | null;
 };
 
-export async function getMyProfile(): Promise<Profile | null> {
+export async function ensureMyProfile(): Promise<Profile | null> {
   const { data: userData } = await supabase.auth.getUser();
   if (!userData.user) return null;
-  const { data } = await supabase
+  const { data: existing } = await supabase
     .from('profiles')
     .select('id, full_name, phone, email')
     .eq('id', userData.user.id)
     .maybeSingle();
-  return data;
-}
-
-export async function ensureMyProfile(): Promise<Profile | null> {
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) return null;
-  const existing = await getMyProfile();
   if (existing) {
     if (!existing.email && userData.user.email) {
       await supabase
@@ -47,13 +40,13 @@ export async function ensureMyProfile(): Promise<Profile | null> {
 export async function updateMyProfile(patch: {
   full_name?: string;
   phone?: string;
-}): Promise<{ ok: true } | { ok: false; message: string }> {
+}) {
   const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) return { ok: false, message: 'Not signed in' };
+  if (!userData.user) return { ok: false as const, message: 'Not signed in' };
   const { error } = await supabase
     .from('profiles')
     .update(patch)
     .eq('id', userData.user.id);
-  if (error) return { ok: false, message: error.message };
-  return { ok: true };
+  if (error) return { ok: false as const, message: error.message };
+  return { ok: true as const };
 }

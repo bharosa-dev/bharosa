@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Alert } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { supabase } from './lib/supabase';
 import LoginScreen from './screens/LoginScreen';
@@ -7,7 +7,6 @@ import HomeScreen from './screens/HomeScreen';
 import VaultScreen from './screens/VaultScreen';
 import AddDocumentScreen from './screens/AddDocumentScreen';
 import DocumentDetailScreen from './screens/DocumentDetailScreen';
-import FamilyScreen from './screens/FamilyScreen';
 import MedicineScreen from './screens/MedicineScreen';
 import AccountScreen from './screens/AccountScreen';
 import TabBar, { TabKey } from './components/TabBar';
@@ -15,14 +14,7 @@ import { ensureMyProfile, Profile } from './lib/profile';
 import { DocumentRow } from './lib/documents';
 import { clearDocumentCache } from './lib/cache';
 
-type Screen =
-  | 'home'
-  | 'vault'
-  | 'family'
-  | 'meds'
-  | 'account'
-  | 'add'
-  | 'detail';
+type Screen = 'home' | 'vault' | 'meds' | 'account' | 'add' | 'detail';
 
 export default function App() {
   const [loading, setLoading] = useState(true);
@@ -36,8 +28,7 @@ export default function App() {
     const { data } = await supabase.auth.getSession();
     const ok = !!data.session;
     setSession(ok);
-    if (ok) setProfile(await ensureMyProfile());
-    else setProfile(null);
+    setProfile(ok ? await ensureMyProfile() : null);
     setLoading(false);
   };
 
@@ -85,8 +76,11 @@ export default function App() {
     );
   }
 
-  const tabScreens: Screen[] = ['home', 'vault', 'family', 'meds', 'account'];
-  const showTabs = tabScreens.includes(screen);
+  const showTabs =
+    screen === 'home' ||
+    screen === 'vault' ||
+    screen === 'meds' ||
+    screen === 'account';
 
   return (
     <View style={styles.root}>
@@ -95,11 +89,8 @@ export default function App() {
         {screen === 'home' && (
           <HomeScreen
             profile={profile}
-            onOpenVault={() => setScreen('vault')}
             onOpenAdd={() => setScreen('add')}
-            onOpenMeds={() => setScreen('meds')}
-            onOpenFamily={() => setScreen('family')}
-            onOpenAccount={() => setScreen('account')}
+            onOpenVault={() => setScreen('vault')}
             onOpenDocument={openDoc}
           />
         )}
@@ -111,11 +102,10 @@ export default function App() {
         )}
         {screen === 'add' && (
           <AddDocumentScreen
-            onBack={() => setScreen('vault')}
+            onBack={() => setScreen('home')}
             onCreated={(id) => openDoc(id)}
           />
         )}
-        {screen === 'family' && <FamilyScreen />}
         {screen === 'meds' && <MedicineScreen />}
         {screen === 'account' && <AccountScreen onSignOut={signOut} />}
         {screen === 'detail' && docId && (
@@ -152,5 +142,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: '#F7F7F5',
   },
-  hint: { marginTop: 12, fontWeight: '700', color: '#152447', fontSize: 18 },
+  hint: { marginTop: 12, fontWeight: '800', color: '#152447', fontSize: 18 },
 });

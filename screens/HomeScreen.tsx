@@ -8,12 +8,13 @@ import {
   RefreshControl,
   TextInput,
   Modal,
+  ActivityIndicator,
 } from 'react-native';
 import { Profile } from '../lib/profile';
 import {
-  listMyDocumentsCached,
+  listMyDocumentsFast,
   listMyDocuments,
-  getAttentionDocuments,
+  getDueSoon,
   formatExpiryLabel,
   displayTitle,
   DocumentRow,
@@ -21,76 +22,47 @@ import {
 import { computeVaultScore } from '../lib/score';
 import { filterDocumentsBySearch } from '../lib/search';
 import { supabase } from '../lib/supabase';
-import { getMyFamily } from '../lib/family';
-import { todayDoseStats } from '../lib/medicines';
 
 type Props = {
   profile: Profile | null;
-  onOpenVault: () => void;
   onOpenAdd: () => void;
-  onOpenMeds: () => void;
-  onOpenFamily: () => void;
-  onOpenAccount: () => void;
+  onOpenVault: () => void;
   onOpenDocument: (id: string, doc?: DocumentRow) => void;
 };
 
 export default function HomeScreen({
   profile,
-  onOpenVault,
   onOpenAdd,
-  onOpenMeds,
-  onOpenFamily,
-  onOpenAccount,
+  onOpenVault,
   onOpenDocument,
 }: Props) {
   const [docs, setDocs] = useState<DocumentRow[]>([]);
   const [score, setScore] = useState(0);
   const [tips, setTips] = useState<string[]>([]);
-  const [owned, setOwned] = useState(0);
-  const [shared, setShared] = useState(0);
-  const [attention, setAttention] = useState<DocumentRow[]>([]);
+  const [due, setDue] = useState<DocumentRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [q, setQ] = useState('');
-  const [med, setMed] = useState({ taken: 0, pending: 0, skipped: 0 });
+  const [uid, setUid] = useState<string | null>(null);
+
+  const apply = useCallback((rows: DocumentRow[], userId: string | null) => {
+    setDocs(rows);
+    setDue(getDueSoon(rows, 45).slice(0, 8));
+    const s = computeVaultScore({ docs: rows, uid: userId });
+    setScore(s.score);
+    setTips(s.tips);
+  }, []);
 
   const load = useCallback(async () => {
     const { data: userData } = await supabase.auth.getUser();
-    const uid = userData.user?.id ?? null;
-    const { docs: rows } = await listMyDocumentsCached();
-    setDocs(rows);
-    setAttention(getAttentionDocuments(rows, 30).slice(0, 5));
-    if (uid) {
-      setOwned(rows.filter((d) => d.owner_user_id === uid).length);
-      setShared(rows.filter((d) => d.owner_user_id !== uid).length);
-    }
-    let hasFamily = false;
-    try {
-      hasFamily = !!(await getMyFamily());
-    } catch {
-      /* */
-    }
-    const s = computeVaultScore({ docs: rows, uid, hasFamily });
-    setScore(s.score);
-    setTips(s.tips);
-    try {
-      setMed(await todayDoseStats());
-    } catch {
-      /* */
-    }
+    const userId = userData.user?.id ?? null;
+    setUid(userId);
+    const { docs: rows } = await listMyDocumentsFast();
+    apply(rows, userId);
     setLoading(false);
-    void listMyDocuments().then(async (fresh) => {
-      setDocs(fresh);
-      setAttention(getAttentionDocuments(fresh, 30).slice(0, 5));
-      if (uid) {
-        setOwned(fresh.filter((d) => d.owner_user_id === uid).length);
-        setShared(fresh.filter((d) => d.owner_user_id !== uid).length);
-      }
-      const s2 = computeVaultScore({ docs: fresh, uid, hasFamily });
-      setScore(s2.score);
-      setTips(s2.tips);
-    });
-  }, []);
+    const fresh = await listMyDocuments();
+    apply(fresh, userId);
+  }, [apply]);
 
   useEffect(() => {
     load();
@@ -98,95 +70,89 @@ export default function HomeScreen({
 
   const results = filterDocumentsBySearch(docs, q);
   const scoreColor =
-    score >= 80 ? '#1F6F54' : score >= 50 ? '#AD8438' : '#A96A2A';
+    score >= 75 ? '#1F6F54' : score >= 45 ? '#AD8438' : '#B45309';
 
   return (
-    <View style={{ flex: 1, backgroundColor: '#F7F7F5' }}>
+    <View style={styles.root}>
       <ScrollView
         contentContainerStyle={styles.pad}
         refreshControl={
           <RefreshControl refreshing={loading} onRefresh={load} />
         }
       >
-        <Text style={styles.brand}>Bharosa</Text>
         <Text style={styles.hello}>
-          Hi, {profile?.full_name || 'there'}
+          Hello{profile?.full_name ? `, ${profile.full_name}` : ''}
         </Text>
+        <Text style={styles.brand}>Bharosa</Text>
 
+        {/* Score */}
         <View style={styles.scoreCard}>
-          <Text style={styles.muted}>Vault readiness</Text>
-          <Text style={[styles.score, { color: scoreColor }]}>
-            {score}
-            <Text style={styles.out}> / 100</Text>
+          <Text style={styles.scoreLabel}>Vault score</Text>
+          <Text style={[styles.scoreNum, { color: scoreColor }]}>
+            {loading && !docs.length ? '…' : score}
+            <Text style={styles.scoreMax}> / 100</Text>
           </Text>
           {tips.map((t) => (
             <Text key={t} style={styles.tip}>
-              • {t}
+              {t}
             </Text>
           ))}
         </View>
 
-        <View style={styles.grid}>
-          <Pressable style={styles.tile} onPress={onOpenAdd}>
-            <Text style={styles.tileTitle}>Add</Text>
-            <Text style={styles.tileSub}>Document</Text>
+        {/* Only two big actions */}
+        <View style={styles.actions}>
+          <Pressable style={styles.btnPrimary} onPress={onOpenAdd}>
+            <Text style={styles.btnPrimaryText}>+ Add document</Text>
           </Pressable>
-          <Pressable style={styles.tile} onPress={() => setSearchOpen(true)}>
-            <Text style={styles.tileTitle}>Search</Text>
-            <Text style={styles.tileSub}>Find docs</Text>
-          </Pressable>
-          <Pressable style={styles.tile} onPress={onOpenVault}>
-            <Text style={styles.tileTitle}>{owned}</Text>
-            <Text style={styles.tileSub}>My docs</Text>
-          </Pressable>
-          <Pressable style={styles.tile} onPress={onOpenVault}>
-            <Text style={styles.tileTitle}>{shared}</Text>
-            <Text style={styles.tileSub}>Shared</Text>
-          </Pressable>
-          <Pressable style={styles.tile} onPress={onOpenMeds}>
-            <Text style={styles.tileTitle}>
-              {med.taken}/{med.taken + med.pending}
-            </Text>
-            <Text style={styles.tileSub}>Meds today</Text>
-          </Pressable>
-          <Pressable style={styles.tile} onPress={onOpenFamily}>
-            <Text style={styles.tileTitle}>Family</Text>
-            <Text style={styles.tileSub}>People</Text>
+          <Pressable
+            style={styles.btnSecondary}
+            onPress={() => setSearchOpen(true)}
+          >
+            <Text style={styles.btnSecondaryText}>Search</Text>
           </Pressable>
         </View>
 
-        <Pressable style={styles.linkRow} onPress={onOpenAccount}>
-          <Text style={styles.linkText}>My account →</Text>
-        </Pressable>
-
+        {/* Due soon — simple dashboard */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Needs attention</Text>
-          {attention.length === 0 ? (
-            <Text style={styles.muted}>Nothing due in 30 days</Text>
+          <View style={styles.cardHead}>
+            <Text style={styles.cardTitle}>Due soon</Text>
+            <Pressable onPress={onOpenVault}>
+              <Text style={styles.link}>All docs</Text>
+            </Pressable>
+          </View>
+          {due.length === 0 ? (
+            <Text style={styles.muted}>Nothing due in the next 45 days.</Text>
           ) : (
-            attention.map((d) => (
+            due.map((d) => (
               <Pressable
                 key={d.id}
+                style={styles.dueRow}
                 onPress={() => onOpenDocument(d.id, d)}
-                style={{ marginBottom: 8 }}
               >
-                <Text style={styles.docTitle}>{displayTitle(d)}</Text>
-                <Text style={styles.exp}>
+                <Text style={styles.dueTitle}>{displayTitle(d)}</Text>
+                <Text style={styles.dueMeta}>
                   {formatExpiryLabel(d.expiry_date)}
+                  {d.issuer ? ` · ${d.issuer}` : ''}
                 </Text>
               </Pressable>
             ))
           )}
         </View>
+
+        <Text style={styles.footerHint}>
+          {uid
+            ? `${docs.filter((d) => d.owner_user_id === uid).length} documents in vault`
+            : ''}
+        </Text>
       </ScrollView>
 
-      <Modal visible={searchOpen} animationType="slide">
-        <View style={styles.searchWrap}>
+      <Modal visible={searchOpen} animationType="fade">
+        <View style={styles.modal}>
           <Text style={styles.cardTitle}>Search</Text>
           <TextInput
-            style={styles.input}
-            placeholder='e.g. washing, car, insurance'
-            placeholderTextColor="#8A8A8A"
+            style={styles.searchInput}
+            placeholder="washing, car, insurance…"
+            placeholderTextColor="#999"
             value={q}
             onChangeText={setQ}
             autoFocus
@@ -195,24 +161,25 @@ export default function HomeScreen({
             {results.map((d) => (
               <Pressable
                 key={d.id}
-                style={styles.searchRow}
+                style={styles.dueRow}
                 onPress={() => {
                   setSearchOpen(false);
                   onOpenDocument(d.id, d);
                 }}
               >
-                <Text style={styles.docTitle}>{displayTitle(d)}</Text>
-                <Text style={styles.muted}>
-                  {d.issuer || d.doc_type}
-                </Text>
+                <Text style={styles.dueTitle}>{displayTitle(d)}</Text>
+                <Text style={styles.muted}>{d.issuer || d.doc_type}</Text>
               </Pressable>
             ))}
+            {!!q.trim() && results.length === 0 && (
+              <Text style={styles.muted}>No matches</Text>
+            )}
           </ScrollView>
           <Pressable
-            style={styles.secondary}
+            style={styles.btnSecondary}
             onPress={() => setSearchOpen(false)}
           >
-            <Text style={styles.secondaryText}>Close</Text>
+            <Text style={styles.btnSecondaryText}>Close</Text>
           </Pressable>
         </View>
       </Modal>
@@ -221,81 +188,86 @@ export default function HomeScreen({
 }
 
 const styles = StyleSheet.create({
-  pad: { paddingHorizontal: 20, paddingTop: 52, paddingBottom: 24 },
-  brand: { fontSize: 28, fontWeight: '700', color: '#152447' },
-  hello: { color: '#5C5C5C', marginBottom: 12, marginTop: 4 },
+  root: { flex: 1, backgroundColor: '#F7F7F5' },
+  pad: { paddingHorizontal: 22, paddingTop: 56, paddingBottom: 32 },
+  hello: { fontSize: 15, color: '#666' },
+  brand: {
+    fontSize: 30,
+    fontWeight: '800',
+    color: '#152447',
+    marginBottom: 16,
+  },
   scoreCard: {
     backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 16,
+    borderRadius: 18,
+    padding: 20,
     borderWidth: 1,
-    borderColor: '#E8E8E8',
-    marginBottom: 12,
+    borderColor: '#ECECEC',
+    marginBottom: 16,
   },
-  score: { fontSize: 40, fontWeight: '700' },
-  out: { fontSize: 18, color: '#5C5C5C' },
-  tip: { color: '#5C5C5C', marginTop: 4, fontSize: 13 },
-  muted: { color: '#5C5C5C', fontSize: 13 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  tile: {
-    width: '31%',
-    flexGrow: 1,
-    minWidth: '30%',
-    backgroundColor: '#fff',
+  scoreLabel: { fontSize: 13, color: '#666', fontWeight: '600' },
+  scoreNum: { fontSize: 48, fontWeight: '800', marginTop: 4 },
+  scoreMax: { fontSize: 20, color: '#888', fontWeight: '600' },
+  tip: { marginTop: 6, color: '#555', fontSize: 14 },
+  actions: { gap: 10, marginBottom: 16 },
+  btnPrimary: {
+    backgroundColor: '#AD8438',
     borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E8E8E8',
+    paddingVertical: 18,
+    alignItems: 'center',
   },
-  tileTitle: { fontSize: 18, fontWeight: '700', color: '#AD8438' },
-  tileSub: { fontSize: 12, color: '#5C5C5C', marginTop: 4 },
-  linkRow: { marginVertical: 12 },
-  linkText: { color: '#1A5F9E', fontWeight: '600' },
+  btnPrimaryText: { color: '#fff', fontSize: 17, fontWeight: '800' },
+  btnSecondary: {
+    borderWidth: 1.5,
+    borderColor: '#AD8438',
+    borderRadius: 14,
+    paddingVertical: 16,
+    alignItems: 'center',
+  },
+  btnSecondaryText: { color: '#AD8438', fontSize: 16, fontWeight: '700' },
   card: {
     backgroundColor: '#fff',
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#E8E8E8',
+    borderColor: '#ECECEC',
   },
-  cardTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#152447',
-    marginBottom: 8,
+  cardHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 10,
   },
-  docTitle: { fontSize: 15, fontWeight: '600', color: '#152447' },
-  exp: { fontSize: 13, color: '#A96A2A' },
-  searchWrap: {
+  cardTitle: { fontSize: 17, fontWeight: '800', color: '#152447' },
+  link: { color: '#1A5F9E', fontWeight: '600' },
+  muted: { color: '#777', fontSize: 14 },
+  dueRow: {
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F3F3',
+  },
+  dueTitle: { fontSize: 16, fontWeight: '700', color: '#152447' },
+  dueMeta: { fontSize: 13, color: '#B45309', marginTop: 3, fontWeight: '600' },
+  footerHint: {
+    textAlign: 'center',
+    color: '#999',
+    marginTop: 20,
+    fontSize: 13,
+  },
+  modal: {
     flex: 1,
     backgroundColor: '#F7F7F5',
     paddingTop: 56,
-    paddingHorizontal: 20,
+    paddingHorizontal: 22,
+    paddingBottom: 24,
   },
-  input: {
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
-    borderRadius: 12,
-    padding: 12,
+  searchInput: {
     backgroundColor: '#fff',
-    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    borderRadius: 14,
+    padding: 14,
+    fontSize: 16,
+    marginVertical: 12,
     color: '#152447',
   },
-  searchRow: {
-    backgroundColor: '#fff',
-    padding: 14,
-    borderRadius: 12,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: '#E8E8E8',
-  },
-  secondary: {
-    borderWidth: 1,
-    borderColor: '#AD8438',
-    borderRadius: 12,
-    padding: 14,
-    alignItems: 'center',
-    marginVertical: 16,
-  },
-  secondaryText: { color: '#AD8438', fontWeight: '600' },
 });
