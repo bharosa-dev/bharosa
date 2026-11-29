@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -10,17 +10,16 @@ import {
   RefreshControl,
   ActivityIndicator,
 } from 'react-native';
-import { supabase } from '../lib/supabase';
 import {
   listMyDocumentsFast,
   listMyDocuments,
-  softDeleteDocument,
+  deleteDocumentPermanently,
   formatExpiryLabel,
   displayTitle,
   displaySubtitle,
   DocumentRow,
 } from '../lib/documents';
-import { filterDocumentsBySearch } from '../lib/search';
+import { en } from '../i18n/en';
 
 type Props = {
   onOpenAdd: () => void;
@@ -29,56 +28,61 @@ type Props = {
 
 export default function VaultScreen({ onOpenAdd, onOpenDocument }: Props) {
   const [docs, setDocs] = useState<DocumentRow[]>([]);
-  const [uid, setUid] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState('');
 
   const load = useCallback(async () => {
-    const { data: userData } = await supabase.auth.getUser();
-    setUid(userData.user?.id ?? null);
-    const { docs: rows } = await listMyDocumentsFast();
-    setDocs(rows);
+    setError(null);
+    const fast = await listMyDocumentsFast();
+    setDocs(fast.docs);
+    if (fast.error) setError(fast.error);
     setLoading(false);
-    setDocs(await listMyDocuments());
+    const res = await listMyDocuments();
+    if (!res.ok) setError(res.message);
+    else setDocs(res.data);
   }, []);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const list = useMemo(
-    () => filterDocumentsBySearch(docs, q),
-    [docs, q]
-  );
+  const list = docs.filter((d) => {
+    const hay = `${displayTitle(d)} ${d.issuer || ''} ${d.doc_type}`.toLowerCase();
+    return !q.trim() || hay.includes(q.trim().toLowerCase());
+  });
 
   return (
     <View style={styles.container}>
       <View style={styles.head}>
-        <Text style={styles.title}>Vault</Text>
+        <Text style={styles.title}>{en.vault}</Text>
         <Pressable style={styles.add} onPress={onOpenAdd}>
-          <Text style={styles.addText}>+ Add</Text>
+          <Text style={styles.addText}>+</Text>
         </Pressable>
       </View>
       <TextInput
         style={styles.search}
-        placeholder="Search by item name…"
+        placeholder="Search item name…"
         placeholderTextColor="#999"
         value={q}
         onChangeText={setQ}
       />
+      {error ? (
+        <Text style={styles.err} onPress={load}>
+          {error} · Tap to retry
+        </Text>
+      ) : null}
       {loading && !docs.length ? (
         <ActivityIndicator color="#AD8438" style={{ marginTop: 24 }} />
       ) : (
         <FlatList
           data={list}
           keyExtractor={(i) => i.id}
-          initialNumToRender={15}
-          windowSize={7}
           refreshControl={
             <RefreshControl refreshing={loading} onRefresh={load} />
           }
           ListEmptyComponent={
-            <Text style={styles.empty}>No documents yet. Tap + Add.</Text>
+            <Text style={styles.empty}>{en.noDocuments}</Text>
           }
           renderItem={({ item }) => (
             <Pressable
@@ -93,29 +97,25 @@ export default function VaultScreen({ onOpenAdd, onOpenDocument }: Props) {
                     {formatExpiryLabel(item.expiry_date)}
                   </Text>
                 )}
-                {uid && item.owner_user_id !== uid && (
-                  <Text style={styles.shared}>Shared with you</Text>
-                )}
               </View>
-              {uid && item.owner_user_id === uid && (
-                <Pressable
-                  onPress={() =>
-                    Alert.alert('Remove?', displayTitle(item), [
-                      { text: 'Cancel', style: 'cancel' },
-                      {
-                        text: 'Remove',
-                        style: 'destructive',
-                        onPress: async () => {
-                          await softDeleteDocument(item.id);
-                          load();
-                        },
+              <Pressable
+                onPress={() =>
+                  Alert.alert(en.remove, en.deleteConfirm, [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: en.remove,
+                      style: 'destructive',
+                      onPress: async () => {
+                        const r = await deleteDocumentPermanently(item.id);
+                        if (!r.ok) Alert.alert(r.message);
+                        else load();
                       },
-                    ])
-                  }
-                >
-                  <Text style={styles.del}>Del</Text>
-                </Pressable>
-              )}
+                    },
+                  ])
+                }
+              >
+                <Text style={styles.del}>{en.remove}</Text>
+              </Pressable>
             </Pressable>
           )}
         />
@@ -129,33 +129,33 @@ const styles = StyleSheet.create({
   head: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
     paddingHorizontal: 22,
-    marginBottom: 10,
+    alignItems: 'center',
   },
   title: { fontSize: 28, fontWeight: '800', color: '#152447' },
   add: {
     backgroundColor: '#AD8438',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    width: 40,
+    height: 40,
     borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  addText: { color: '#fff', fontWeight: '800' },
+  addText: { color: '#fff', fontSize: 24, fontWeight: '700' },
   search: {
-    marginHorizontal: 22,
+    margin: 22,
+    marginBottom: 8,
     backgroundColor: '#fff',
     borderWidth: 1,
     borderColor: '#E5E5E5',
     borderRadius: 12,
     padding: 12,
-    marginBottom: 8,
     color: '#152447',
-    fontSize: 16,
   },
+  err: { color: '#92400E', paddingHorizontal: 22, marginBottom: 8 },
   empty: { textAlign: 'center', color: '#777', marginTop: 40 },
   row: {
     flexDirection: 'row',
-    alignItems: 'center',
     marginHorizontal: 22,
     marginBottom: 8,
     backgroundColor: '#fff',
@@ -163,10 +163,10 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#ECECEC',
+    alignItems: 'center',
   },
   rowTitle: { fontSize: 17, fontWeight: '700', color: '#152447' },
-  rowSub: { fontSize: 13, color: '#777', marginTop: 2 },
-  exp: { fontSize: 13, color: '#B45309', fontWeight: '600', marginTop: 4 },
-  shared: { fontSize: 12, color: '#1A5F9E', fontWeight: '600', marginTop: 4 },
+  rowSub: { color: '#777', marginTop: 2 },
+  exp: { color: '#B45309', fontWeight: '600', marginTop: 4 },
   del: { color: '#B45309', fontWeight: '700', marginLeft: 8 },
 });

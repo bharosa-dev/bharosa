@@ -7,7 +7,13 @@ import {
   Pressable,
   Alert,
 } from 'react-native';
-import { ensureMyProfile, updateMyProfile, Profile } from '../lib/profile';
+import {
+  ensureMyProfile,
+  updateMyProfile,
+  requestAccountDeletionNote,
+  Profile,
+} from '../lib/profile';
+import { en } from '../i18n/en';
 
 type Props = { onSignOut: () => void };
 
@@ -26,37 +32,43 @@ export default function AccountScreen({ onSignOut }: Props) {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Account</Text>
+      <Text style={styles.title}>{en.account}</Text>
       <Text style={styles.email}>{profile?.email || '—'}</Text>
-      <Text style={styles.label}>Full name</Text>
+      <Text style={styles.label}>{en.fullName}</Text>
       <TextInput
         style={styles.input}
         value={name}
         onChangeText={setName}
-        placeholder="Your name"
         placeholderTextColor="#999"
       />
-      <Text style={styles.label}>Phone</Text>
+      <Text style={styles.label}>{en.phone}</Text>
       <TextInput
         style={styles.input}
         value={phone}
         onChangeText={setPhone}
-        placeholder="Mobile number"
-        placeholderTextColor="#999"
         keyboardType="phone-pad"
+        placeholderTextColor="#999"
       />
       <Pressable
         style={styles.primary}
         onPress={async () => {
           const r = await updateMyProfile({ full_name: name, phone });
           if (!r.ok) Alert.alert(r.message);
-          else Alert.alert('Saved');
+          else Alert.alert(en.saved);
         }}
       >
-        <Text style={styles.primaryText}>Save</Text>
+        <Text style={styles.primaryText}>{en.save}</Text>
+      </Pressable>
+      <Pressable
+        style={styles.linkBtn}
+        onPress={async () => {
+          Alert.alert('Delete account', await requestAccountDeletionNote());
+        }}
+      >
+        <Text style={styles.link}>Delete account info</Text>
       </Pressable>
       <Pressable style={styles.out} onPress={onSignOut}>
-        <Text style={styles.outText}>Sign out</Text>
+        <Text style={styles.outText}>{en.signOut}</Text>
       </Pressable>
     </View>
   );
@@ -70,7 +82,7 @@ const styles = StyleSheet.create({
     paddingTop: 52,
   },
   title: { fontSize: 28, fontWeight: '800', color: '#152447' },
-  email: { color: '#666', marginBottom: 20, marginTop: 4 },
+  email: { color: '#666', marginBottom: 20 },
   label: { fontWeight: '700', color: '#444', marginBottom: 6 },
   input: {
     backgroundColor: '#fff',
@@ -88,6 +100,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   primaryText: { color: '#fff', fontWeight: '800' },
-  out: { marginTop: 28, alignItems: 'center' },
+  linkBtn: { marginTop: 20, alignItems: 'center' },
+  link: { color: '#1A5F9E' },
+  out: { marginTop: 24, alignItems: 'center' },
   outText: { color: '#B45309', fontWeight: '700', fontSize: 16 },
 });

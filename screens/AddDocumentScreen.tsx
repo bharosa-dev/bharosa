@@ -9,27 +9,23 @@ import {
   Alert,
   ActivityIndicator,
 } from 'react-native';
-import {
-  createDocumentSimple,
-  attachFileToDocument,
-} from '../lib/documents';
+import DateField from '../components/DateField';
+import { createDocument, attachFile, DocType } from '../lib/documents';
+import { en } from '../i18n/en';
 
-const TYPES = [
-  { id: 'appliance', label: 'Appliance (washer, AC, TV…)' },
-  { id: 'vehicle', label: 'Vehicle (car / bike)' },
+const TYPES: { id: DocType; label: string }[] = [
+  { id: 'appliance', label: 'Appliance' },
+  { id: 'vehicle', label: 'Vehicle' },
   { id: 'insurance', label: 'Insurance' },
-  { id: 'id', label: 'ID (Aadhaar, PAN, Passport)' },
-  { id: 'education', label: 'Education certificate' },
+  { id: 'id', label: 'ID document' },
+  { id: 'education', label: 'Education' },
   { id: 'other', label: 'Other' },
 ];
 
-type Props = {
-  onBack: () => void;
-  onCreated: (id: string) => void;
-};
+type Props = { onBack: () => void; onCreated: (id: string) => void };
 
 export default function AddDocumentScreen({ onBack, onCreated }: Props) {
-  const [docType, setDocType] = useState('other');
+  const [docType, setDocType] = useState<DocType>('other');
   const [itemName, setItemName] = useState('');
   const [issuer, setIssuer] = useState('');
   const [expiry, setExpiry] = useState('');
@@ -37,16 +33,15 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
 
   const save = async (withPhoto: boolean) => {
     if (!itemName.trim()) {
-      Alert.alert('Enter item name', 'Example: Washing machine, Family car');
+      Alert.alert(en.titleRequired);
       return;
     }
     setBusy(true);
-    const r = await createDocumentSimple({
-      title: itemName.trim(),
+    const r = await createDocument({
       item_name: itemName.trim(),
       doc_type: docType,
       issuer: issuer.trim() || undefined,
-      expiry_date: expiry.trim() || undefined,
+      expiry_date: expiry || undefined,
     });
     if (!r.ok) {
       setBusy(false);
@@ -54,7 +49,7 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
       return;
     }
     if (withPhoto) {
-      const a = await attachFileToDocument(r.id, 'image');
+      const a = await attachFile(r.id, 'image');
       if (!a.ok && a.message !== 'Cancelled') {
         Alert.alert('Saved without photo', a.message);
       }
@@ -68,12 +63,10 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
       <Pressable onPress={onBack}>
         <Text style={styles.back}>← Cancel</Text>
       </Pressable>
-      <Text style={styles.title}>Add document</Text>
-      <Text style={styles.help}>
-        Name the item first. Photo is optional.
-      </Text>
+      <Text style={styles.title}>{en.addDocument}</Text>
+      <Text style={styles.help}>{en.optionalPhoto}</Text>
 
-      <Text style={styles.label}>Type</Text>
+      <Text style={styles.label}>{en.type}</Text>
       <View style={styles.chips}>
         {TYPES.map((t) => (
           <Pressable
@@ -90,7 +83,7 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
         ))}
       </View>
 
-      <Text style={styles.label}>Item name *</Text>
+      <Text style={styles.label}>{en.itemName} *</Text>
       <TextInput
         style={styles.input}
         placeholder="e.g. Washing machine"
@@ -99,7 +92,7 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
         onChangeText={setItemName}
       />
 
-      <Text style={styles.label}>Company / issuer</Text>
+      <Text style={styles.label}>{en.company}</Text>
       <TextInput
         style={styles.input}
         placeholder="Optional"
@@ -108,14 +101,7 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
         onChangeText={setIssuer}
       />
 
-      <Text style={styles.label}>Expiry / warranty (YYYY-MM-DD)</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="Optional"
-        placeholderTextColor="#999"
-        value={expiry}
-        onChangeText={setExpiry}
-      />
+      <DateField label={en.expiry} value={expiry} onChange={setExpiry} />
 
       <Pressable
         style={[styles.primary, busy && { opacity: 0.6 }]}
@@ -125,7 +111,7 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
         {busy ? (
           <ActivityIndicator color="#fff" />
         ) : (
-          <Text style={styles.primaryText}>Save</Text>
+          <Text style={styles.primaryText}>{en.save}</Text>
         )}
       </Pressable>
       <Pressable
@@ -133,7 +119,7 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
         onPress={() => save(true)}
         disabled={busy}
       >
-        <Text style={styles.secondaryText}>Save + photo</Text>
+        <Text style={styles.secondaryText}>{en.saveWithPhoto}</Text>
       </Pressable>
     </ScrollView>
   );
@@ -142,16 +128,11 @@ export default function AddDocumentScreen({ onBack, onCreated }: Props) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F7F7F5' },
   pad: { paddingHorizontal: 22, paddingTop: 52, paddingBottom: 40 },
-  back: { color: '#1A5F9E', fontSize: 16, marginBottom: 12 },
+  back: { color: '#1A5F9E', marginBottom: 12 },
   title: { fontSize: 26, fontWeight: '800', color: '#152447' },
-  help: { color: '#666', marginBottom: 16, marginTop: 6 },
-  label: {
-    fontWeight: '700',
-    color: '#444',
-    marginBottom: 6,
-    marginTop: 8,
-  },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  help: { color: '#666', marginBottom: 14, marginTop: 4 },
+  label: { fontWeight: '700', color: '#444', marginBottom: 6, marginTop: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
     borderWidth: 1,
     borderColor: '#E0E0E0',
@@ -169,9 +150,8 @@ const styles = StyleSheet.create({
     borderColor: '#E5E5E5',
     borderRadius: 12,
     padding: 14,
-    fontSize: 16,
     color: '#152447',
-    marginBottom: 4,
+    fontSize: 16,
   },
   primary: {
     backgroundColor: '#AD8438',

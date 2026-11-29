@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { humanError } from './errors';
 
 export type Profile = {
   id: string;
@@ -10,31 +11,30 @@ export type Profile = {
 export async function ensureMyProfile(): Promise<Profile | null> {
   const { data: userData } = await supabase.auth.getUser();
   if (!userData.user) return null;
-  const { data: existing } = await supabase
+  const { data } = await supabase
     .from('profiles')
     .select('id, full_name, phone, email')
     .eq('id', userData.user.id)
     .maybeSingle();
-  if (existing) {
-    if (!existing.email && userData.user.email) {
+  if (data) {
+    if (!data.email && userData.user.email) {
       await supabase
         .from('profiles')
         .update({ email: userData.user.email })
         .eq('id', userData.user.id);
-      return { ...existing, email: userData.user.email };
+      return { ...data, email: userData.user.email };
     }
-    return existing;
+    return data;
   }
-  const { data } = await supabase
+  const { data: created } = await supabase
     .from('profiles')
     .upsert({
       id: userData.user.id,
       email: userData.user.email,
-      full_name: userData.user.user_metadata?.full_name ?? null,
     })
     .select('id, full_name, phone, email')
     .single();
-  return data;
+  return created;
 }
 
 export async function updateMyProfile(patch: {
@@ -42,11 +42,18 @@ export async function updateMyProfile(patch: {
   phone?: string;
 }) {
   const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) return { ok: false as const, message: 'Not signed in' };
+  if (!userData.user) return { ok: false as const, message: 'Please sign in again.' };
   const { error } = await supabase
     .from('profiles')
-    .update(patch)
+    .update({ ...patch, updated_at: new Date().toISOString() })
     .eq('id', userData.user.id);
-  if (error) return { ok: false as const, message: error.message };
+  if (error) return { ok: false as const, message: humanError(error) };
   return { ok: true as const };
+}
+
+export async function requestAccountDeletionNote(): Promise<string> {
+  return (
+    'To delete your account and all documents: sign out, then email support from your registered email, ' +
+    'or use Supabase dashboard Auth → user → delete (dev). Production needs an Edge Function delete path.'
+  );
 }

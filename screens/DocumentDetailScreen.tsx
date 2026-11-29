@@ -10,19 +10,18 @@ import {
   Linking,
   ActivityIndicator,
 } from 'react-native';
+import DateField from '../components/DateField';
 import {
   getDocumentById,
-  updateDocumentFields,
-  attachFileToDocument,
-  softDeleteDocument,
-  saveDocumentForOffline,
-  openDocumentFile,
+  updateDocument,
+  attachFile,
+  deleteDocumentPermanently,
+  getSignedUrl,
   displayTitle,
   formatExpiryLabel,
   DocumentRow,
 } from '../lib/documents';
-import { getOfflineFileUri } from '../lib/cache';
-import { supabase } from '../lib/supabase';
+import { en } from '../i18n/en';
 
 type Props = {
   documentId: string;
@@ -38,32 +37,25 @@ export default function DocumentDetailScreen({
   onDeleted,
 }: Props) {
   const [doc, setDoc] = useState<DocumentRow | null>(initialDoc ?? null);
-  const [uid, setUid] = useState<string | null>(null);
   const [loading, setLoading] = useState(!initialDoc);
   const [itemName, setItemName] = useState(
     initialDoc?.item_name || initialDoc?.title || ''
   );
   const [issuer, setIssuer] = useState(initialDoc?.issuer || '');
   const [expiry, setExpiry] = useState(initialDoc?.expiry_date || '');
-  const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const isOwner = !!(doc && uid && doc.owner_user_id === uid);
-
   const load = async () => {
-    const [{ data: userData }, row] = await Promise.all([
-      supabase.auth.getUser(),
-      getDocumentById(documentId),
-    ]);
-    setUid(userData.user?.id ?? null);
-    setDoc(row);
-    if (row) {
-      setItemName(row.item_name || row.title || '');
-      setIssuer(row.issuer || '');
-      setExpiry(row.expiry_date || '');
+    const res = await getDocumentById(documentId);
+    if (!res.ok) {
+      setLoading(false);
+      Alert.alert(res.message);
+      return;
     }
-    const local = await getOfflineFileUri(documentId);
-    setOffline(!!local);
+    setDoc(res.data);
+    setItemName(res.data.item_name || res.data.title);
+    setIssuer(res.data.issuer || '');
+    setExpiry(res.data.expiry_date || '');
     setLoading(false);
   };
 
@@ -92,149 +84,111 @@ export default function DocumentDetailScreen({
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.pad}>
       <Pressable onPress={onBack}>
-        <Text style={styles.back}>← Vault</Text>
+        <Text style={styles.back}>← {en.vault}</Text>
       </Pressable>
       <Text style={styles.title}>{displayTitle(doc)}</Text>
-      <Text style={styles.muted}>
-        {doc.doc_type}
-        {doc.issuer ? ` · ${doc.issuer}` : ''}
-      </Text>
       {!!doc.expiry_date && (
         <Text style={styles.exp}>{formatExpiryLabel(doc.expiry_date)}</Text>
       )}
-      {offline && (
-        <Text style={styles.offlineBadge}>Available offline</Text>
-      )}
 
-      {isOwner && (
-        <View style={styles.card}>
-          <Text style={styles.label}>Item name</Text>
-          <TextInput
-            style={styles.input}
-            value={itemName}
-            onChangeText={setItemName}
-            placeholderTextColor="#999"
-          />
-          <Text style={styles.label}>Company</Text>
-          <TextInput
-            style={styles.input}
-            value={issuer}
-            onChangeText={setIssuer}
-            placeholderTextColor="#999"
-          />
-          <Text style={styles.label}>Expiry YYYY-MM-DD</Text>
-          <TextInput
-            style={styles.input}
-            value={expiry}
-            onChangeText={setExpiry}
-            placeholderTextColor="#999"
-          />
-          <Pressable
-            style={styles.primary}
-            disabled={busy}
-            onPress={async () => {
-              setBusy(true);
-              await updateDocumentFields(documentId, {
-                title: itemName,
-                item_name: itemName,
-                issuer,
-                expiry_date: expiry || null,
-              });
-              setBusy(false);
+      <View style={styles.card}>
+        <Text style={styles.label}>{en.itemName}</Text>
+        <TextInput
+          style={styles.input}
+          value={itemName}
+          onChangeText={setItemName}
+          placeholderTextColor="#999"
+        />
+        <Text style={styles.label}>{en.company}</Text>
+        <TextInput
+          style={styles.input}
+          value={issuer}
+          onChangeText={setIssuer}
+          placeholderTextColor="#999"
+        />
+        <DateField label={en.expiry} value={expiry} onChange={setExpiry} />
+        <Pressable
+          style={styles.primary}
+          disabled={busy}
+          onPress={async () => {
+            setBusy(true);
+            const r = await updateDocument(documentId, {
+              title: itemName,
+              item_name: itemName,
+              issuer: issuer || null,
+              expiry_date: expiry || null,
+            });
+            setBusy(false);
+            if (!r.ok) Alert.alert(r.message);
+            else {
+              Alert.alert(en.saved);
               load();
-              Alert.alert('Saved');
-            }}
-          >
-            <Text style={styles.primaryText}>Save</Text>
-          </Pressable>
-        </View>
-      )}
-
-      <Pressable
-        style={styles.secondary}
-        onPress={async () => {
-          const r = await openDocumentFile(doc);
-          if (!r.ok) Alert.alert(r.message);
-          else Linking.openURL(r.uri);
-        }}
-      >
-        <Text style={styles.secondaryText}>Open file</Text>
-      </Pressable>
+            }
+          }}
+        >
+          <Text style={styles.primaryText}>{en.save}</Text>
+        </Pressable>
+      </View>
 
       {!!doc.file_path && (
         <Pressable
           style={styles.secondary}
           onPress={async () => {
-            setBusy(true);
-            const r = await saveDocumentForOffline(doc);
-            setBusy(false);
+            const r = await getSignedUrl(doc.file_path!);
             if (!r.ok) Alert.alert(r.message);
-            else {
-              setOffline(true);
-              Alert.alert(
-                'Saved on this phone',
-                'You can open this file without internet on this device.'
-              );
-            }
+            else Linking.openURL(r.url);
           }}
         >
-          <Text style={styles.secondaryText}>
-            {offline ? 'Re-download for offline' : 'Save for offline'}
-          </Text>
+          <Text style={styles.secondaryText}>{en.openFile}</Text>
         </Pressable>
       )}
 
-      {isOwner && (
-        <Pressable
-          style={styles.secondary}
-          onPress={() =>
-            Alert.alert('Attach', '', [
-              {
-                text: 'Photo',
-                onPress: async () => {
-                  const r = await attachFileToDocument(documentId, 'image');
-                  if (!r.ok && r.message !== 'Cancelled') Alert.alert(r.message);
-                  else load();
-                },
+      <Pressable
+        style={styles.secondary}
+        onPress={() =>
+          Alert.alert(en.attachPhoto, '', [
+            {
+              text: 'Library',
+              onPress: async () => {
+                const r = await attachFile(documentId, 'image');
+                if (!r.ok && r.message !== 'Cancelled') Alert.alert(r.message);
+                else load();
               },
-              {
-                text: 'Camera',
-                onPress: async () => {
-                  const r = await attachFileToDocument(documentId, 'camera');
-                  if (!r.ok && r.message !== 'Cancelled') Alert.alert(r.message);
-                  else load();
-                },
+            },
+            {
+              text: 'Camera',
+              onPress: async () => {
+                const r = await attachFile(documentId, 'camera');
+                if (!r.ok && r.message !== 'Cancelled') Alert.alert(r.message);
+                else load();
               },
-              { text: 'Cancel', style: 'cancel' },
-            ])
-          }
-        >
-          <Text style={styles.secondaryText}>
-            {doc.file_path ? 'Replace photo' : 'Attach photo'}
-          </Text>
-        </Pressable>
-      )}
+            },
+            { text: 'Cancel', style: 'cancel' },
+          ])
+        }
+      >
+        <Text style={styles.secondaryText}>{en.attachPhoto}</Text>
+      </Pressable>
 
-      {isOwner && (
-        <Pressable
-          style={styles.danger}
-          onPress={() =>
-            Alert.alert('Remove?', displayTitle(doc), [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Remove',
-                style: 'destructive',
-                onPress: async () => {
-                  await softDeleteDocument(documentId);
-                  onDeleted();
-                },
+      <Pressable
+        style={styles.danger}
+        onPress={() =>
+          Alert.alert(en.remove, en.deleteConfirm, [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: en.remove,
+              style: 'destructive',
+              onPress: async () => {
+                const r = await deleteDocumentPermanently(documentId);
+                if (!r.ok) Alert.alert(r.message);
+                else onDeleted();
               },
-            ])
-          }
-        >
-          <Text style={styles.dangerText}>Remove document</Text>
-        </Pressable>
-      )}
+            },
+          ])
+        }
+      >
+        <Text style={styles.dangerText}>{en.remove}</Text>
+      </Pressable>
     </ScrollView>
   );
 }
@@ -250,37 +204,28 @@ const styles = StyleSheet.create({
   },
   back: { color: '#1A5F9E', marginBottom: 12 },
   title: { fontSize: 24, fontWeight: '800', color: '#152447' },
-  muted: { color: '#666', marginTop: 4 },
-  exp: { color: '#B45309', fontWeight: '700', marginTop: 6 },
-  offlineBadge: {
-    marginTop: 8,
-    color: '#1F6F54',
-    fontWeight: '700',
-    fontSize: 13,
-  },
+  exp: { color: '#B45309', fontWeight: '700', marginTop: 6, marginBottom: 12 },
   card: {
     backgroundColor: '#fff',
     borderRadius: 16,
     padding: 16,
-    marginTop: 16,
     borderWidth: 1,
     borderColor: '#ECECEC',
   },
-  label: { fontWeight: '700', color: '#444', marginBottom: 4, marginTop: 6 },
+  label: { fontWeight: '700', color: '#444', marginTop: 6, marginBottom: 4 },
   input: {
     borderWidth: 1,
     borderColor: '#E5E5E5',
     borderRadius: 12,
     padding: 12,
     color: '#152447',
-    marginBottom: 4,
   },
   primary: {
     backgroundColor: '#AD8438',
     borderRadius: 12,
     padding: 14,
     alignItems: 'center',
-    marginTop: 10,
+    marginTop: 12,
   },
   primaryText: { color: '#fff', fontWeight: '800' },
   secondary: {

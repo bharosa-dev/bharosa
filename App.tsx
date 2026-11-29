@@ -7,14 +7,14 @@ import HomeScreen from './screens/HomeScreen';
 import VaultScreen from './screens/VaultScreen';
 import AddDocumentScreen from './screens/AddDocumentScreen';
 import DocumentDetailScreen from './screens/DocumentDetailScreen';
-import MedicineScreen from './screens/MedicineScreen';
 import AccountScreen from './screens/AccountScreen';
 import TabBar, { TabKey } from './components/TabBar';
 import { ensureMyProfile, Profile } from './lib/profile';
 import { DocumentRow } from './lib/documents';
-import { clearDocumentCache } from './lib/cache';
+import { clearCaches } from './lib/cache';
+import { en } from './i18n/en';
 
-type Screen = 'home' | 'vault' | 'meds' | 'account' | 'add' | 'detail';
+type Screen = 'home' | 'vault' | 'account' | 'add' | 'detail';
 
 export default function App() {
   const [loading, setLoading] = useState(true);
@@ -46,7 +46,7 @@ export default function App() {
   }, []);
 
   const signOut = async () => {
-    await clearDocumentCache();
+    await clearCaches();
     await supabase.auth.signOut();
     setSession(false);
     setScreen('home');
@@ -62,7 +62,7 @@ export default function App() {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color="#AD8438" />
-        <Text style={styles.hint}>Bharosa</Text>
+        <Text style={styles.hint}>{en.appName}</Text>
       </View>
     );
   }
@@ -77,10 +77,7 @@ export default function App() {
   }
 
   const showTabs =
-    screen === 'home' ||
-    screen === 'vault' ||
-    screen === 'meds' ||
-    screen === 'account';
+    screen === 'home' || screen === 'vault' || screen === 'account';
 
   return (
     <View style={styles.root}>
@@ -106,7 +103,6 @@ export default function App() {
             onCreated={(id) => openDoc(id)}
           />
         )}
-        {screen === 'meds' && <MedicineScreen />}
         {screen === 'account' && <AccountScreen onSignOut={signOut} />}
         {screen === 'detail' && docId && (
           <DocumentDetailScreen
@@ -124,10 +120,7 @@ export default function App() {
         )}
       </View>
       {showTabs && (
-        <TabBar
-          active={screen as TabKey}
-          onChange={(t) => setScreen(t)}
-        />
+        <TabBar active={screen as TabKey} onChange={(t) => setScreen(t)} />
       )}
     </View>
   );
